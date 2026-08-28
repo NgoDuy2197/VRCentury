@@ -1,0 +1,318 @@
+:root {
+  --bg: #EDEFF3;
+  --panel: #FFFFFF;
+  --panel2: #E3E7EE;
+  --line: #C7CEDA;
+  --text: #1B2230;
+  --dim: #5C6779;
+  --accent: #1E6BD6;
+  --accent2: #12885E;
+  --danger: #D63B4A;
+  /* derived tints, recomputed by app.js when the theme changes */
+  --primaryBg: #C9DBF4;
+  --goodBg: #C6E4D6;
+  --dangerBg: #F3D2D6;
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+/* One set of shapes for the whole UI, so the launcher screen and the pages in
+   the headset read as the same product. Borders are hairlines and corners are
+   generous: through a lens, a thick border eats the label inside it. */
+:root {
+  --r: 14px;          /* buttons, rows, cards */
+  --r-pill: 999px;
+  --bd: 1.5px;
+}
+
+/**
+ * One panel = one screen. Nothing scrolls and nothing is dragged sideways:
+ * inside a headset a scrollbar you cannot see is the same as content that does
+ * not exist, so every page has to fit the panel it is drawn on.
+ */
+html, body {
+  margin: 0; padding: 0;
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, "Roboto", sans-serif;
+  font-size: 17px;
+}
+
+/**
+ * The fit canvas, see VRX.fit(). A panel's CSS viewport is the texture size
+ * divided by the phone's pixel ratio, so a 1280 px texture on a 3x screen is a
+ * 427 px wide viewport - which is why the pages that declared "width=1280"
+ * showed only their left third and their top third, with nothing to scroll
+ * with. Every page now declares width=device-width and asks for a canvas of a
+ * known logical width instead; the canvas is scaled to whatever the viewport
+ * turns out to be, so the layout lands identically on every phone.
+ *
+ * Every px value below is therefore relative to that logical width (900), not
+ * to a device pixel.
+ */
+body { display: block; overflow: hidden; }
+
+#vrfit {
+  transform-origin: 0 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* Everything is meant to be hit by a gaze cursor: big targets, high contrast. */
+button, .btn {
+  font-family: inherit;
+  font-size: 17px;
+  color: var(--text);
+  background: var(--panel2);
+  border: var(--bd) solid var(--line);
+  border-radius: var(--r);
+  padding: 8px 13px;
+  min-height: 46px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background 90ms linear, border-color 90ms linear;
+}
+button:hover, .btn:hover { background: var(--panel); border-color: var(--accent); }
+button:active, .btn:active { background: var(--primaryBg); }
+button.primary { background: var(--primaryBg); border-color: var(--accent); }
+button.good    { background: var(--goodBg); border-color: var(--accent2); }
+button.danger  { background: var(--dangerBg); border-color: var(--danger); }
+button.small   { font-size: 15px; padding: 6px 10px; min-height: 40px; }
+button.icon    { font-size: 22px; padding: 4px 10px; }
+/* Visited addresses: small type on two lines, so a panel shows a dozen of them
+   instead of four. */
+button.hist    { font-size: 13px; line-height: 1.2; padding: 5px 8px; min-height: 40px;
+  white-space: normal; text-align: left; overflow-wrap: anywhere; }
+
+/* ---- switch row: a sentence on the left, its state as a pill on the right --
+   A caption like "Nhin dieu khien chuot may tinh: TAT" is longer than any cell
+   we can afford, and cutting it loses the word that mattered. Splitting the
+   state out means the label can wrap and the state is always readable. */
+button.tgl {
+  white-space: normal; line-height: 1.18; text-align: left;
+  display: flex; align-items: center; gap: 8px;
+}
+button.tgl .tl { flex: 1 1 auto; min-width: 0; }
+button.tgl .sw {
+  flex: 0 0 auto; font-size: 13px; padding: 3px 11px;
+  border-radius: var(--r-pill); border: var(--bd) solid var(--line);
+  background: var(--panel); color: var(--dim);
+}
+button.tgl.on { background: var(--primaryBg); border-color: var(--accent); }
+button.tgl.on .sw { background: var(--accent); border-color: var(--accent); color: var(--panel); }
+
+/**
+ * Icon over a short caption. A one-line label wide enough to read is wider than
+ * any grid cell we can afford, so the label wraps under a glyph instead of
+ * being clipped to "Dieu khien ba...".
+ */
+button.stack {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 2px; white-space: normal; line-height: 1.12; padding: 5px 4px;
+}
+button.stack .bi { font-size: 24px; }
+button.stack .bl { font-size: 15px; color: inherit; text-align: center; }
+button.stack.on { background: var(--primaryBg); border-color: var(--accent); }
+
+input[type=text], input[type=number] {
+  font-family: inherit;
+  font-size: 19px;
+  color: var(--text);
+  background: var(--panel);
+  border: var(--bd) solid var(--line);
+  border-radius: var(--r);
+  padding: 9px 13px;
+  width: 100%;
+  min-height: 46px;
+}
+input:focus { outline: none; border-color: var(--accent); }
+
+.row { display: flex; gap: 8px; align-items: center; }
+.row > * { flex: 0 0 auto; min-width: 0; }
+.grow { flex: 1 1 auto; }
+
+/* Three per line, always: the requested shape for anything optional. */
+.cols3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; align-items: start; }
+.cols2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 9px; }
+.cols4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.cols5 { display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; }
+.cols6 { display: grid; grid-template-columns: repeat(6, 1fr); gap: 8px; }
+.cols3 > button, .cols4 > button, .cols5 > button, .cols6 > button { width: 100%; }
+
+/* Pill tabs, not folder tabs: a rounded strip reads as a set of choices, and
+   the chosen one is filled rather than merely attached to the page. */
+.tabs { display: flex; gap: 7px; padding: 9px 10px 3px 10px; flex: 0 0 auto; }
+.tabs button { flex: 1; border-radius: var(--r-pill); min-height: 50px; font-size: 18px; }
+.tabs button.active {
+  background: var(--accent); color: var(--panel); border-color: var(--accent);
+}
+
+/* The page area gets whatever height is left, and clips - never scrolls. */
+.pages { flex: 1 1 auto; min-height: 0; padding: 8px 10px; position: relative; }
+.page { display: none; height: 100%; flex-direction: column; gap: 8px; }
+.page.active { display: flex; }
+
+.card {
+  background: var(--panel);
+  border: var(--bd) solid var(--line);
+  border-radius: 18px;
+  padding: 11px 12px;
+  flex: 0 0 auto;
+}
+.card.fill { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
+/* Small caps-ish section heading: quiet, spaced, never competing with the
+   buttons under it. */
+h2 { font-size: 13px; margin: 0 0 8px 0; color: var(--dim); font-weight: 600;
+  letter-spacing: .09em; text-transform: uppercase; }
+.hint { color: var(--dim); font-size: 14px; line-height: 1.35; }
+
+/* ---- list picker: one button that opens a short list ------------------- */
+.sel { position: relative; }
+.sel .sel-lab {
+  display: block; font-size: 13px; color: var(--dim);
+  margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sel .sel-btn {
+  width: 100%; text-align: left; background: var(--panel2);
+  display: flex; align-items: center; gap: 8px;
+}
+.sel .sel-btn .cur { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; }
+.sel .sel-btn .car { flex: 0 0 auto; color: var(--dim); }
+.sel.open .sel-btn { border-color: var(--accent); background: var(--primaryBg); }
+.sel .sel-pop {
+  display: none; position: absolute; left: 0; z-index: 40;
+  top: calc(100% + 4px); min-width: 100%;
+  background: var(--panel); border: var(--bd) solid var(--accent);
+  border-radius: var(--r); padding: 7px; gap: 6px;
+  max-height: calc(var(--ch, 100vh) * 0.7); overflow-y: auto;
+}
+.sel.open .sel-pop { display: grid; }
+.sel.up .sel-pop { top: auto; bottom: calc(100% + 4px); }
+.sel .sel-pop .opt { min-height: 46px; font-size: 16px; text-align: left; }
+.sel .sel-pop .opt.on { background: var(--primaryBg); border-color: var(--accent); }
+
+/* ---- stepper: label, minus, value, plus ------------------------------- */
+.step .lab {
+  display: block; font-size: 13px; color: var(--dim);
+  margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.step .ctl { display: flex; gap: 6px; align-items: stretch; }
+.step .ctl button { flex: 0 0 52px; font-size: 20px; padding: 4px; }
+/* Steppers want narrow -/+ keys; a plain action button sharing that row has to
+   take the width its label needs instead. */
+.step .ctl button.wide { flex: 1 1 auto; font-size: 16px; padding: 6px 8px; }
+.step .val {
+  flex: 1 1 auto; text-align: center; font-size: 17px; font-variant-numeric: tabular-nums;
+  background: var(--panel2); border: var(--bd) solid var(--line); border-radius: var(--r);
+  min-height: 46px; display: flex; align-items: center; justify-content: center;
+}
+
+/* ---- gallery: a fixed grid with pages, never an endless scroll --------
+   Four across, two down: eight thumbnails that are actually big enough to
+   recognise beats fifteen postage stamps on a panel seen through a lens. */
+.grid {
+  flex: 1 1 auto; min-height: 0;
+  display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 1fr; gap: 8px;
+}
+.grid.rows2 { grid-template-rows: repeat(2, 1fr); }
+.grid.rows3 { grid-template-rows: repeat(3, 1fr); }
+.tile {
+  position: relative; border: var(--bd) solid var(--line); border-radius: var(--r);
+  overflow: hidden; background: var(--panel2); cursor: pointer; min-height: 0;
+}
+.tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.tile .lbl {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,.68); color: #fff; font-size: 13px; padding: 3px 6px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.tile.sel { border-color: var(--accent); }
+
+/* ---- keyboard: floats over the page, so it is never below the fold ---- */
+#kb {
+  display: none; position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+  padding: 8px 10px 10px 10px;
+  background: var(--panel); border-top: 3px solid var(--accent);
+}
+#kb.on { display: block; }
+.kbrow { display: flex; gap: 6px; justify-content: center; margin-bottom: 6px; }
+.key {
+  flex: 1 1 0; min-width: 0; min-height: 50px;
+  font-size: 20px; padding: 6px 4px; border-radius: 12px;
+  background: var(--panel2); border: var(--bd) solid var(--line);
+}
+.key.wide { flex: 2.2 1 0; }
+.key.xwide { flex: 5 1 0; }
+.key.act { background: var(--primaryBg); border-color: var(--accent); }
+
+.status { font-size: 14px; color: var(--dim); padding: 2px 12px 6px 12px; flex: 0 0 auto;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pill {
+  display: inline-block; padding: 6px 13px; border-radius: var(--r-pill);
+  background: var(--panel2); border: 1px solid var(--line); font-size: 15px; color: var(--dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+}
+
+/* ---- the control board behind your right shoulder ---------------------
+   Everything listed at once, no menus for the plain switches: this is the page
+   you turn to when you want a button. */
+body.bar { font-size: 16px; padding: 0; }
+/* Four across at most: six across left every caption a clipped stub, and one
+   section at a time, because all four stacked never fitted the panel. The grid
+   then takes the whole page rather than leaving the lower third of the board
+   empty - a wider button is a button that is easier to hold a stare on. */
+body.bar .cols4 button, body.bar .cols3 button { min-height: 84px; }
+/* Only the button grids stretch. The "Màu sắc" tab holds list pickers, whose
+   popups are positioned against their own box - stretching that box would drop
+   the popup a page below the button it belongs to. */
+body.bar .page > .cols4,
+body.bar .page > #sound { flex: 1 1 auto; min-height: 0; grid-auto-rows: 1fr;
+  align-items: stretch; }
+/* The board's buttons are the biggest targets in the app, so its captions can
+   afford the size that a lens actually resolves. */
+body.bar button.stack .bi { font-size: 30px; }
+body.bar button.stack .bl { font-size: 17px; }
+
+/* ---- the tab strip on the ceiling ------------------------------------- */
+body.sky { font-size: 16px; }
+.sky-wrap { flex: 1 1 auto; min-height: 0; padding: 10px 12px; display: flex;
+  flex-direction: column; gap: 8px; }
+/* Two columns, as asked: quick links on one side, what you typed before on the
+   other. Both scroll-free - the older entries simply drop off the end. */
+.sky-cols { flex: 1 1 auto; min-height: 0; display: grid;
+  grid-template-columns: 1fr 1fr; gap: 10px; }
+.sky-col { min-height: 0; display: flex; flex-direction: column; gap: 6px; }
+.sky-col .list { flex: 1 1 auto; min-height: 0; display: grid;
+  grid-auto-rows: minmax(0, 1fr); gap: 6px; }
+.sky-col .list button { width: 100%; text-align: left; }
+.sky-col .list button.hist { min-height: 0; }
+
+/* ---- the app dock, low in front -------------------------------------- */
+body.dock { font-size: 16px; }
+.dock-wrap { flex: 1 1 auto; min-height: 0; padding: 8px 10px;
+  display: flex; flex-direction: column; gap: 8px; }
+/* The volume and brightness steps: fixed strips under the buttons, never
+   squeezed by the grid above them. */
+.dock-wrap .cols6 { flex: 0 0 auto; }
+.dock-wrap .cols6 button { min-height: 44px; font-size: 15px; }
+/* Three across, two down: five across made every caption a stub, and the sixth
+   button had nowhere to go. */
+/* stretch, not start: .cols3 start-aligns its items, which left the dock
+   buttons at their minimum height with a band of empty panel under them. */
+.dock-wrap .cols3 { flex: 1 1 auto; min-height: 0; grid-auto-rows: 1fr;
+  align-items: stretch; }
+.dock-wrap .cols3 button { min-height: 92px; }
+/* Collapsed dock: one button on a narrow canvas, no status line, no padding. */
+body.dock-min .dock-wrap { padding: 4px 6px; }
+body.dock-min .dock-wrap .cols3 { grid-template-columns: 1fr; }
+body.dock-min .dock-wrap .cols3 button { min-height: 0; }
+body.dock-min .status { display: none; }
+/* Collapsed: one button and nothing else - no empty volume/brightness strips. */
+body.dock-min .dock-wrap .cols6 { display: none; }
+.dock-wrap .cols3 button .bi { font-size: 30px; }
+.dock-wrap .cols3 button .bl { font-size: 16px; }

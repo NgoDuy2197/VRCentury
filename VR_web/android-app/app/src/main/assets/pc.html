@@ -1,0 +1,118 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kết nối máy tính</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+  /* Inline fallback: if /app.css ever fails to load, this page still comes up
+     in the app's own colours instead of raw browser defaults. */
+  html, body { background: #EDEFF3; color: #1B2230; }
+  /* Sizes are logical px on the 900-wide fit canvas (see VRX.fit), so they
+     read the same on any phone - and the whole card has to fit the panel
+     without scrolling, because a status card you have to scroll is a status
+     card you cannot read. */
+  .pc-wrap { padding: 16px 22px; }
+  .pc-title { font-size: 32px; font-weight: 600; margin-bottom: 4px; }
+  .pc-target { font-size: 24px; color: var(--accent, #1E6BD6); margin-bottom: 12px; }
+  .pc-state { font-size: 22px; line-height: 1.3; min-height: 62px;
+              background: var(--panel, #FFFFFF); border: 2px solid var(--line, #C7CEDA);
+              border-radius: 14px; padding: 12px 16px; margin-bottom: 12px; }
+  .pc-hint { font-size: 17px; color: var(--dim, #5C6779); line-height: 1.4; }
+  .pc-row { display: flex; gap: 12px; margin-bottom: 12px; }
+  .pc-row button { flex: 1; }
+  #found { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+           margin-bottom: 10px; }
+  #found button { min-height: 52px; font-size: 20px; }
+</style>
+</head>
+<body>
+
+<div class="pc-wrap">
+  <div class="pc-title">Màn hình máy tính</div>
+  <div class="pc-target" id="target">-</div>
+  <div class="pc-state" id="state">đang khởi động...</div>
+  <div class="pc-state" id="audio" style="min-height:0;font-size:19px">tiếng: -</div>
+  <div class="pc-row">
+    <button id="retry" class="primary">Thử lại ngay</button>
+    <button id="find">Dò tìm máy tính</button>
+    <button id="home">Trang chủ VR</button>
+  </div>
+  <!-- Found servers land here as buttons: one press connects, so the IP never
+       has to be typed with the eyes. -->
+  <div class="cols3" id="found"></div>
+  <div class="pc-hint" id="net"></div>
+  <!-- Kept short on purpose: the card has to fit the panel without shrinking,
+       and "Dò tìm máy tính" now answers most of what this used to explain. -->
+  <div class="pc-hint">
+    Cần <b>VRCenturyServer.exe</b> đang chạy trên máy tính, cùng Wi-Fi, tường lửa mở cổng 47810.
+    Thẻ này tự biến mất khi có hình. Không có tiếng: server chỉ bắt tiếng khi máy tính đang phát.
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+(function () {
+  var call = VRX.call, $ = VRX.$;
+  VRX.fit(900);
+  VRX.applyTheme();
+
+  function refresh() {
+    var host = call('getSetting', 'pcHost') || '?';
+    var port = call('getSetting', 'pcPort') || '47810';
+    $('#target').textContent = host + ':' + port;
+    $('#state').textContent = call('pcStatus') || '-';
+    $('#audio').textContent = call('pcAudio') || 'tiếng: -';
+    var mine = String(call('deviceIp') || '');
+    $('#net').textContent = mine
+      ? ('Điện thoại này: ' + mine + ' - máy tính phải cùng dải '
+         + mine.split('.').slice(0, 3).join('.') + '.x')
+      : '';
+  }
+
+  $('#retry').addEventListener('click', function () {
+    $('#state').textContent = 'đang thử lại...';
+    call('pcRetry');
+  });
+
+  $('#find').addEventListener('click', function () {
+    var box = $('#found');
+    box.innerHTML = '';
+    var wait = document.createElement('div');
+    wait.className = 'pc-hint';
+    wait.textContent = 'Đang dò trong mạng...';
+    box.appendChild(wait);
+    setTimeout(function () {
+      var raw = String(call('discoverPc') || '');
+      box.innerHTML = '';
+      var ips = raw.match(/"ip":"([0-9.]+)"/g) || [];
+      if (!ips.length) {
+        var none = document.createElement('div');
+        none.className = 'pc-hint';
+        none.textContent = 'Không thấy server nào. Kiểm tra: server đã chạy chưa, '
+          + 'hai máy có cùng Wi-Fi không, tường lửa Windows có chặn cổng 47810 không.';
+        box.appendChild(none);
+        return;
+      }
+      ips.forEach(function (m) {
+        var ip = m.split('"')[3];
+        var b = document.createElement('button');
+        b.textContent = ip;
+        b.addEventListener('click', function () {
+          call('connectPc', ip, parseInt(call('getSetting', 'pcPort'), 10) || 47810);
+        });
+        box.appendChild(b);
+      });
+    }, 60);
+  });
+  $('#home').addEventListener('click', function () {
+    call('home');
+  });
+
+  refresh();
+  setInterval(refresh, 700);
+})();
+</script>
+</body>
+</html>

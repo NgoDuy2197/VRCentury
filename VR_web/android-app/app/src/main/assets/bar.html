@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bảng điều khiển</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="bar">
+
+<!--
+  The control board, parked in the world off to your right and behind the
+  shoulder. It does not follow your head, so you can turn and look at it
+  squarely. Every button is an icon over a short caption: a one-line Vietnamese
+  label wide enough to read does not fit a grid cell, and clipping it loses the
+  word that mattered.
+
+  One section at a time, four buttons across. All four sections stacked came to
+  roughly twice the height of the panel, and six across made every caption a
+  stub - so the board looked exactly like a page that had been cut up.
+-->
+<div class="tabs">
+  <button data-tab="nav" class="active">Cửa sổ</button>
+  <button data-tab="orient">Hướng nhìn</button>
+  <button data-tab="misc">Ảnh, camera</button>
+  <button data-tab="looks">Màu sắc</button>
+</div>
+
+<div class="pages">
+  <div class="page active" id="page-nav"><div class="cols4" id="nav"></div></div>
+  <div class="page" id="page-orient"><div class="cols4" id="orient"></div></div>
+  <div class="page" id="page-misc"><div class="cols4" id="misc"></div></div>
+  <div class="page" id="page-looks"><div class="cols3" id="looks"></div></div>
+</div>
+
+<div class="status" id="st">VR Century</div>
+
+<script src="/app.js"></script>
+<script>
+(function () {
+  var call = VRX.call, $ = VRX.$, $$ = VRX.$$;
+  VRX.fit(900);
+  VRX.applyTheme();
+
+  var ico = VRX.iconButton;
+
+  /* ---- one section at a time ---- */
+  $$('.tabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $$('.tabs button').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      $$('.page').forEach(function (p) { p.classList.remove('active'); });
+      $('#page-' + b.dataset.tab).classList.add('active');
+      VRX.closeAllPickers(null);
+      VRX.refit();
+    });
+  });
+
+  /* ---- windows ---- */
+  var nav = $('#nav');
+  ico(nav, '⌂', 'Trang chủ', function () { call('home'); }, 'primary');
+  ico(nav, '＋', 'Tab mới', function () { call('newTab', call('serverBase') + '/'); }, 'primary');
+  /* Quay lai = mot buoc ra khoi thu dang xem, va diem den luon la trang chu.
+     Lich su cua chinh trang web nam o nut ke ben. */
+  ico(nav, '←', 'Quay lại', function () { call('back'); });
+  ico(nav, '↩', 'Trang trước', function () { call('pageBack'); });
+  ico(nav, '⟳', 'Tải lại', function () { call('reload'); });
+
+  /* Page zoom - the content of the page, not the size of the panel. Those are
+     different questions and used to share one pair of buttons. */
+  var zoomOutBtn = ico(nav, '⊟', '', function () { call('pageZoomBy', -10); paintPage(); });
+  var zoomInBtn = ico(nav, '⊞', '', function () { call('pageZoomBy', 10); paintPage(); });
+  var siteBtn = ico(nav, '📱', '', function () { call('toggleSiteMode'); paintPage(); });
+  function paintPage() {
+    var z = parseInt(call('pageZoom'), 10) || 100;
+    VRX.setLabel(zoomOutBtn, 'Thu trang (' + z + '%)');
+    VRX.setLabel(zoomInBtn, 'Phóng trang');
+    var desktop = call('frontIsDesktop') !== false;
+    VRX.setLabel(siteBtn, desktop ? 'Trang: desktop' : 'Trang: mobile');
+    siteBtn.className = desktop ? 'stack' : 'stack on';
+  }
+  paintPage();
+  ico(nav, '⊖', 'Thu nhỏ', function () { call('nudgeZoom', -6); });
+  ico(nav, '⊕', 'Phóng to', function () { call('nudgeZoom', 6); });
+  ico(nav, '◀', 'Ném trái', function () { call('moveFocused', -1); });
+  ico(nav, '■', 'Về giữa', function () { call('moveFocused', 0); });
+  ico(nav, '▶', 'Ném phải', function () { call('moveFocused', 1); });
+  ico(nav, '▲', 'Ném lên', function () { call('moveFocused', 2); });
+  ico(nav, '✕', 'Đóng tab', function () { call('closeFocused'); }, 'danger');
+  ico(nav, '⏻', 'Thoát VR', function () { call('exitVr'); }, 'danger');
+
+  /* ---- orientation, select mode, mirrors ---- */
+  var orient = $('#orient');
+  /* Recenter with a pause: you are looking AT this button when it fires. */
+  ico(orient, '⊙', 'Căn chỉnh sau 3s', function () { call('recenterIn', 3); }, 'primary');
+  ico(orient, '◎', 'Căn giữa ngay', function () { call('recenter'); });
+
+  var modeBtn = ico(orient, '☝', '', function () { call('toggleSelectMode'); paintMode(); });
+  function paintMode() {
+    var gaze = call('selectMode') === 1;
+    VRX.setLabel(modeBtn, gaze ? 'Bấm: nhìn giữ' : 'Bấm: chạm màn hình');
+    modeBtn.className = gaze ? 'stack on' : 'stack';
+  }
+  paintMode();
+
+  var mouseBtn = ico(orient, '➜', '', function () { call('toggleGazeMouse'); paintMouse(); });
+  function paintMouse() {
+    var gm = call('gazeMouse') === true;
+    VRX.setLabel(mouseBtn, 'Chuột theo mắt: ' + (gm ? 'BẬT' : 'TẮT'));
+    mouseBtn.className = gm ? 'stack on' : 'stack';
+  }
+  paintMouse();
+
+  var FLAGS = [
+    ['srcFlipX', '⇄', 'Ảnh trái-phải'],
+    ['srcFlipY', '⇅', 'Ảnh trên-dưới'],
+    ['flipX', '⇔', 'Cả màn ngang'],
+    ['flipY', '⇕', 'Cả màn dọc'],
+    ['swapEyes', '◑', 'Đổi hai mắt'],
+    ['invertHead', '⤾', 'Máy lật ngược']
+  ];
+  FLAGS.forEach(function (f) {
+    var b = ico(orient, f[1], '', function () { call('toggleFlag', f[0]); paint(); });
+    function paint() {
+      var on = call('flag', f[0]) === true;
+      VRX.setLabel(b, f[2] + (on ? ': BẬT' : ''));
+      b.className = on ? 'stack on' : 'stack';
+    }
+    paint();
+  });
+
+  /* Hand mapping for the ball game. The mask is read off the raw camera planes,
+     so its turn comes from the sensor orientation - these are the override for
+     a lens that reports something else. */
+  /* Closer / further away. What moves depends on what is in front of you: the
+     object being inspected if there is one, otherwise the windows. There used to
+     be a walk button here, reading the accelerometer - it is gone, along with
+     the sensitivity steps it needed, because dead reckoning cannot do it and a
+     press is exact. See VrShell.dolly. */
+  var nearBtn = ico(orient, '\u25b2', '', function () { call('dollyIn'); paintDolly(); });
+  var farBtn = ico(orient, '\u25bc', '', function () { call('dollyOut'); paintDolly(); });
+  function paintDolly() {
+    var m = parseFloat(call('dollyMeters'));
+    if (!isFinite(m)) m = 0;
+    var obj = call('dollyIsObject') === true;
+    var what = obj ? 'v\u1eadt th\u1ec3' : 'm\u00e0n h\u00ecnh';
+    VRX.setLabel(nearBtn, 'L\u1ea1i g\u1ea7n ' + what + ' (' + m.toFixed(2) + 'm)');
+    VRX.setLabel(farBtn, 'Ra xa ' + what + ' (' + m.toFixed(2) + 'm)');
+  }
+  paintDolly();
+
+  /* Software vs GPU rasterisation for the page. The GPU path composites only the
+     tiles Chromium has already rasterised, and it will not raster ahead for a
+     WebView it does not believe is on screen - which this one never is, being
+     captured into a texture. That is the blank band under freshly scrolled
+     content: not a fill colour, no pixels at all. The software path rasterises
+     what is visible, synchronously, every frame. It costs CPU, so it stays a
+     switch - flip it if a page with video in it stutters. */
+  var drawBtn = ico(orient, '▦', '', function () {
+    call('toggleSoftwareDraw');
+    paintDraw();
+  });
+  function paintDraw() {
+    var sw = call('panelSoftwareDraw') === true;
+    VRX.setLabel(drawBtn, sw ? 'Vẽ trang: phần mềm' : 'Vẽ trang: GPU');
+    drawBtn.className = sw ? 'stack on' : 'stack';
+  }
+  paintDraw();
+
+  /* Measure it instead of guessing: put a hand in the ring the game draws and
+     the app picks the right one of the eight ways the image can be turned. */
+  ico(orient, '🎯', 'Căn tay (4s)', function () { call('calibrateHand'); });
+  var handRotBtn = ico(orient, '↻', '', function () { call('rotateHand'); paintHand(); });
+  var handMirBtn = ico(orient, '⇄', '', function () { call('toggleHandMirror'); paintHand(); });
+  function paintHand() {
+    var r = parseInt(call('handRotation'), 10) || 0;
+    var m = call('handMirror') === true;
+    VRX.setLabel(handRotBtn, 'Xoay tay 90 (+' + r + ')');
+    VRX.setLabel(handMirBtn, 'Lật tay ngang' + (m ? ': BẬT' : ''));
+    handRotBtn.className = r ? 'stack on' : 'stack';
+    handMirBtn.className = m ? 'stack on' : 'stack';
+  }
+  paintHand();
+
+  /* ---- camera / album / dwell ---- */
+  var misc = $('#misc');
+  var camBtn = ico(misc, '📷', '', function () { call('toggleCamera'); paintCam(); });
+  var camFlipBtn = ico(misc, '⇄', '', function () { call('toggleCamFacing'); paintCam(); });
+  var handBtn = ico(misc, '✋', '', function () { call('toggleHandGestures'); paintCam(); });
+  /* Separate switch, and off by default: the tracker running is one thing,
+     letting a shrinking skin blob press things is another. */
+  var handClickBtn = ico(misc, '👊', '', function () { call('toggleHandClick'); paintCam(); });
+  function paintCam() {
+    var bg = call('background');
+    VRX.setLabel(camBtn, 'Camera thật: ' + (bg === 1 ? 'BẬT' : 'TẮT'));
+    camBtn.className = bg === 1 ? 'stack on' : 'stack';
+    VRX.setLabel(camFlipBtn, call('camFacing') === 1 ? 'Đang cam trước' : 'Đang cam sau');
+    var h = call('handGestures') === true;
+    VRX.setLabel(handBtn, 'Nhận diện tay: ' + (h ? 'BẬT' : 'TẮT'));
+    handBtn.className = h ? 'stack on' : 'stack';
+    var hc = call('handClick') === true;
+    VRX.setLabel(handClickBtn, 'Nắm tay để bấm: ' + (hc ? 'BẬT' : 'TẮT'));
+    handClickBtn.className = hc ? 'stack on' : 'stack';
+  }
+  paintCam();
+
+  ico(misc, '▣', 'Cửa sổ camera', function () { call('openCamera'); });
+  ico(misc, '⟳', 'Xoay camera 90', function () { call('rotateCamera'); });
+  ico(misc, '‹', 'Ảnh trước', function () { call('slidePrev'); });
+  ico(misc, '›', 'Ảnh sau', function () { call('slideNext'); });
+  /* Camera zoom: the passthrough lens crops in, so the room can be inspected
+     without walking to it. */
+  var zoomInBtn = ico(misc, '🔍', '', function () { call('cameraZoomBy', 1.3); paintZoom(); });
+  var zoomOutBtn = ico(misc, '🔎', '', function () { call('cameraZoomBy', 1 / 1.3); paintZoom(); });
+  var zoomResetBtn = ico(misc, '⟲', '', function () { call('resetCameraZoom'); paintZoom(); });
+  function paintZoom() {
+    var z = parseFloat(call('cameraZoom')) || 1;
+    var max = parseFloat(call('cameraMaxZoom')) || 1;
+    VRX.setLabel(zoomInBtn, 'Zoom + (x' + z.toFixed(1) + ')');
+    VRX.setLabel(zoomOutBtn, 'Zoom −');
+    VRX.setLabel(zoomResetBtn, max > 1.01 ? 'Zoom gốc (tối đa x' + max.toFixed(1) + ')' : 'Máy không zoom được');
+    zoomInBtn.className = z > 1.01 ? 'stack on' : 'stack';
+  }
+  paintZoom();
+
+  /* Auto-advance, for photos AND videos - it used to roll on to the next clip
+     whatever this said. */
+  var autoBtn = ico(misc, '⏭', '', function () {
+    var on = String(call('getSetting', 'slideAuto')) === 'true';
+    call('setSlideAuto', !on);
+    paintAuto();
+  });
+  function paintAuto() {
+    var on = String(call('getSetting', 'slideAuto')) === 'true';
+    VRX.setLabel(autoBtn, on ? 'Tự chuyển ảnh/video: BẬT' : 'Tự chuyển: TẮT');
+    autoBtn.className = on ? 'stack on' : 'stack';
+  }
+  paintAuto();
+
+  ico(misc, '⏹', 'Dừng chiếu', function () { call('stopAlbum'); }, 'danger');
+  ico(misc, '−', 'Bấm nhanh hơn', function () { nudgeDwell(-250); });
+  ico(misc, '+', 'Bấm chậm hơn', function () { nudgeDwell(250); });
+  var dwellBtn = ico(misc, '⏱', '', function () { call('setDwellMs', 2000); paintDwell(); });
+  function nudgeDwell(d) {
+    call('setDwellMs', (parseInt(call('dwellMs'), 10) || 2000) + d);
+    paintDwell();
+  }
+  function paintDwell() {
+    var ms = parseInt(call('dwellMs'), 10) || 2000;
+    VRX.setLabel(dwellBtn, 'Đang ' + (ms / 1000).toFixed(2) + 's, đặt lại 2s');
+  }
+  paintDwell();
+
+  /* ---- theme and space, as lists: nine themes and ten backdrops as loose
+          buttons filled half the board and still got clipped ---- */
+  var looks = $('#looks');
+  VRX.makeSelect(looks, {
+    label: 'Theme',
+    items: VRX.themes().map(function (t) { return {id: t.id, name: t.name, color: t.accent}; }),
+    value: call('theme'),
+    onPick: function (id) { VRX.setTheme(id); }
+  });
+
+  var SPACE_STYLES = ['Lưới', 'Trơn', 'Sao đêm', 'Rạp phim', 'Dải ngang',
+                      'Tinh vân', 'Hoàng hôn', 'Sân bàn cờ', 'Chân trời', 'Neon dọc'];
+  VRX.makeSelect(looks, {
+    label: 'Kiểu không gian',
+    items: SPACE_STYLES.map(function (n, i) { return {id: String(i), name: (i + 1) + '. ' + n}; }),
+    value: String(parseInt(call('spaceStyle'), 10) || 0),
+    onPick: function (v) { call('setSpaceStyle', parseInt(v, 10)); }
+  });
+
+  VRX.makeSelect(looks, {
+    label: 'Nền không gian',
+    items: [{id: '0', name: 'Không gian theo theme'},
+            {id: '1', name: 'Camera thật (nhìn xuyên)'},
+            {id: '2', name: 'Màu đơn sắc'}],
+    value: String(call('background') || 0),
+    onPick: function (v) { call('setBackground', parseInt(v, 10)); paintCam(); }
+  });
+
+  setInterval(function () {
+    paintZoom();
+    paintPage();
+    paintMove();
+    var s = call('status');
+    var pc = call('pcStatus');
+    var zoom = call('getSetting', 'panelSpan');
+    var au = call('pcAudio');
+    var hand = call('handStatus');
+    var left = parseInt(call('recenterCountdown'), 10) || 0;
+    var dwell = parseInt(call('dwellMs'), 10) || 0;
+    var ss;
+    try { ss = JSON.parse(call('slideState') || '{}'); } catch (e) { ss = {}; }
+    $('#st').textContent = (left > 0 ? 'NHÌN THẲNG PHÍA TRƯỚC... ' + left + ' | ' : '')
+      + 'zoom ' + Math.round(parseFloat(zoom) || 0) + ' độ'
+      + ' | ' + (call('selectMode') === 1 ? 'nhìn ' + (dwell / 1000).toFixed(1) + 's' : 'chạm màn hình')
+      + ' | PC: ' + (pc || '-')
+      + (au ? ' | ' + au : '')
+      + (hand ? ' | tay: ' + hand : '')
+      + (ss.on ? ' | ảnh ' + ss.index + '/' + ss.count : '')
+      + (s ? ' | ' + s : '')
+      + (function () { var t = call('scrollTarget'); return t ? ' | cuộn: ' + t : ''; })()
+      + (function () { var t = call('panelDraw'); return t ? ' | vẽ: ' + t : ''; })();
+  }, 900);
+})();
+</script>
+</body>
+</html>

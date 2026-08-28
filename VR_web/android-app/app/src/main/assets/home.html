@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR Century</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<div class="tabs">
+  <button data-tab="web" class="active">Web</button>
+  <button data-tab="gallery">Thư viện</button>
+  <button data-tab="pc">Máy tính</button>
+  <button data-tab="view">Hiển thị</button>
+</div>
+
+<div class="pages">
+
+  <!-- ----------------------------------------------------------- WEB -->
+  <div class="page active" id="page-web">
+    <div class="card">
+      <div class="row">
+        <input type="text" id="url" class="grow" placeholder="Nhập địa chỉ hoặc từ khoá rồi bấm Mở...">
+        <button class="primary" id="go">Mở</button>
+        <button id="goNew">Tab mới</button>
+      </div>
+      <div class="hint" style="margin-top:6px">
+        Địa chỉ mở ngay trong màn hình này. Muốn thêm màn hình thì bấm "Tab mới";
+        danh sách tab nằm trên trần, ngửa mặt lên là thấy.
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Mở nhanh</h2>
+      <div class="cols3" id="quick"></div>
+    </div>
+
+    <div class="card fill">
+      <!-- The clear button sits with the heading, not below a list that may be
+           long enough to push it off the panel. -->
+      <div class="row">
+        <h2 class="grow" style="margin:0">Đã gõ trước đó</h2>
+        <button id="clearHist" class="small danger">🗑 Xoá lịch sử</button>
+      </div>
+      <div class="cols4" id="history"></div>
+      <span class="pill" id="webHint" style="margin-top:auto">Nhìn vào ô địa chỉ để mở bàn phím ảo.</span>
+    </div>
+  </div>
+
+  <!-- ------------------------------------------------------- GALLERY -->
+  <div class="page" id="page-gallery">
+    <div class="card">
+      <div class="cols3" id="galleryPickers"></div>
+    </div>
+
+    <div class="card fill">
+      <div class="row">
+        <button id="playAll" class="primary small">Xem cả thư mục</button>
+        <button id="slidePrev" class="small icon" title="Ảnh trước">&#8249;</button>
+        <button id="slideNext" class="small icon" title="Ảnh sau">&#8250;</button>
+        <button id="slideStop" class="small danger">Dừng</button>
+        <button id="reload" class="small icon" title="Tải lại">&#10227;</button>
+        <span class="pill grow" id="galleryStatus">Đang tải...</span>
+      </div>
+      <div class="grid rows2" id="grid"></div>
+      <div class="row">
+        <button id="pagePrev" class="small icon">&#8249;</button>
+        <span class="pill" id="pageInfo">-</span>
+        <button id="pageNext" class="small icon">&#8250;</button>
+        <span class="pill grow" id="slideInfo">chưa chạy</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- ------------------------------------------------------------ PC -->
+  <div class="page" id="page-pc">
+    <div class="card">
+      <div class="row">
+        <input type="text" id="host" class="grow" placeholder="IP máy tính, ví dụ 192.168.1.10">
+        <input type="text" id="port" style="width:150px" value="47810">
+        <button class="primary" id="connect">Kết nối</button>
+        <button class="danger" id="disconnect">Ngắt</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <button id="discover">Tìm máy tính trong mạng</button>
+        <span class="pill grow" id="pcStatus">chưa kết nối</span>
+      </div>
+      <div class="cols4" id="found" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card fill">
+      <h2>Điều khiển</h2>
+      <div class="cols3" id="pcControls"></div>
+      <div class="hint" style="margin-top:8px">
+        "Đầu làm chuột" biến chuyển động đầu thành chuyển động chuột - dùng cho game FPS.
+        Tay cầm Bluetooth kết nối với điện thoại sẽ được chuyển tiếp sang máy tính.
+      </div>
+    </div>
+  </div>
+
+  <!-- ---------------------------------------------------------- VIEW -->
+  <div class="page" id="page-view">
+    <div class="card">
+      <div class="cols3">
+        <div id="sectionPicker"></div>
+        <div class="step">
+          <div class="lab">Căn chỉnh lại hướng nhìn</div>
+          <div class="ctl">
+            <button id="recenter3" class="wide">Sau 3 giây</button>
+            <button id="recenter" class="wide">Ngay</button>
+          </div>
+        </div>
+        <div id="modePicker"></div>
+      </div>
+    </div>
+
+    <div class="card fill">
+      <div class="cols3" id="viewBody"></div>
+    </div>
+  </div>
+
+</div>
+
+<div class="status" id="status"></div>
+<div id="kb"></div>
+
+<script src="/app.js"></script>
+<script>
+(function () {
+  var call = VRX.call, $ = VRX.$, $$ = VRX.$$, el = VRX.el;
+  var kb = $('#kb');
+
+  VRX.fit(900);
+  VRX.applyTheme();
+
+  /* ---- tabs ---- */
+  $$('.tabs button').forEach(function (b) {
+    b.addEventListener('click', function () {
+      $$('.tabs button').forEach(function (x) { x.classList.remove('active'); });
+      b.classList.add('active');
+      $$('.page').forEach(function (p) { p.classList.remove('active'); });
+      $('#page-' + b.dataset.tab).classList.add('active');
+      VRX.closeKeyboard(kb);
+      VRX.closeAllPickers(null);
+      VRX.refit();
+      if (b.dataset.tab === 'gallery') loadAlbums();
+    });
+  });
+
+  /* ---- keyboard, wired to every text field on the page ---- */
+  VRX.bindInputs(kb, function (value) {
+    if (document.activeElement && document.activeElement.id === 'url') openUrl(value, false);
+    VRX.closeKeyboard(kb);
+  });
+
+  /* ---- web tab ----
+     "Mở" replaces this screen, exactly like a browser address bar.
+     "Tab mới" is the only thing that adds another screen. */
+  function openUrl(u, newWindow) {
+    if (!u) return;
+    if (newWindow) call('newTab', u); else call('open', u);
+  }
+  $('#go').addEventListener('click', function () { openUrl($('#url').value, false); });
+  $('#goNew').addEventListener('click', function () { openUrl($('#url').value, true); });
+
+  var QUICK = [
+    // The mobile host, asked for as a phone: m.youtube.com with a desktop user
+    // agent just redirects to www.
+    ['▶', 'YouTube', function () { call('openMobile', 'https://m.youtube.com'); }],
+    ['⌕', 'Google', function () { call('open', 'https://www.google.com'); }],
+    ['▣', 'Camera sau', function () { call('openCamera'); }]
+  ];
+  var quick = $('#quick');
+  QUICK.forEach(function (q) { VRX.iconButton(quick, q[0], q[1], q[2], 'primary'); });
+  (function () {
+    var b = VRX.iconButton(quick, '⇄', '', function () {
+      call('toggleCamFacing');
+      paintFacing();
+    });
+    function paintFacing() {
+      VRX.setLabel(b, call('camFacing') === 1 ? 'Đang: camera trước' : 'Đang: camera sau');
+    }
+    paintFacing();
+  })();
+  (function () {
+    VRX.iconButton(quick, '☷', 'Kiểu không gian', function () {
+      $('.tabs button[data-tab="view"]').click();
+    });
+    VRX.iconButton(quick, '◳', 'Trò chơi quả bóng', function () { call('startBallGame'); });
+  })();
+
+  /* Addresses typed before, as one-tap buttons. */
+  function renderHistory() {
+    var box = $('#history');
+    box.innerHTML = '';
+    var raw = String(call('history') || '').split('\n');
+    var n = 0;
+    raw.forEach(function (u) {
+      var url = u.trim();
+      if (!url || n >= 12) return;     // three rows of four, in small type
+      n++;
+      // Small type and two lines: more of the recent history fits, and a long
+      // address is shortened in the middle rather than losing its ending.
+      var bare = url.replace(/^https?:\/\//, '').replace(/^www\./, '');
+      var name = bare.length > 42 ? (bare.slice(0, 24) + '…' + bare.slice(-14)) : bare;
+      var b = el('button', 'hist', name);
+      b.title = url;
+      b.addEventListener('click', function () { call('open', url); });
+      box.appendChild(b);
+    });
+    if (!n) box.appendChild(el('span', 'hint', 'Chưa gõ địa chỉ nào.'));
+  }
+  $('#clearHist').addEventListener('click', function () { call('clearHistory'); renderHistory(); });
+  renderHistory();
+
+  /* ---- gallery: list the phone's folders, then what is inside one ------- */
+  var mediaType = 'image';
+  var projection = 0;
+  var albums = [];
+  var currentAlbum = null;
+  var currentItems = [];
+  var page = 0;
+  var PER_PAGE = 8;             // 4 columns x 2 rows: exactly one screenful
+  var albumSel = null;
+
+  var gp = $('#galleryPickers');
+  VRX.makeSelect(gp, {
+    label: 'Loại nội dung',
+    value: 'image',
+    items: [{id: 'image', name: 'Ảnh'}, {id: 'video', name: 'Video'}],
+    onPick: function (v) { mediaType = v; loadAlbums(); }
+  });
+  var albumHolder = el('div');
+  gp.appendChild(albumHolder);
+  VRX.makeSelect(gp, {
+    label: 'Kiểu chiếu khi xem',
+    value: '0',
+    items: [{id: '0', name: 'Màn hình phẳng'},
+            {id: '1', name: '180 độ - vòm'},
+            {id: '2', name: '360 độ - bao quanh'}],
+    onPick: function (v) { projection = parseInt(v, 10) || 0; }
+  });
+
+  function renderPage() {
+    var grid = $('#grid');
+    grid.innerHTML = '';
+    var pages = Math.max(1, Math.ceil(currentItems.length / PER_PAGE));
+    if (page >= pages) page = pages - 1;
+    if (page < 0) page = 0;
+    $('#pageInfo').textContent = 'Trang ' + (page + 1) + '/' + pages;
+    currentItems.slice(page * PER_PAGE, page * PER_PAGE + PER_PAGE).forEach(function (it, i) {
+      var idx = page * PER_PAGE + i;
+      var t = el('div', 'tile');
+      var img = el('img');
+      img.src = it.thumb;
+      // A missing thumbnail must not leave a silent empty square.
+      img.addEventListener('error', function () { img.remove(); });
+      t.appendChild(img);
+      t.appendChild(el('div', 'lbl', it.name));
+      t.addEventListener('click', function () { startAlbum(idx); });
+      grid.appendChild(t);
+    });
+  }
+
+  $('#pagePrev').addEventListener('click', function () { page--; renderPage(); });
+  $('#pageNext').addEventListener('click', function () { page++; renderPage(); });
+
+  function loadAlbums() {
+    var st = $('#galleryStatus');
+    st.textContent = 'Đang tìm thư mục...';
+    currentItems = [];
+    $('#grid').innerHTML = '';
+
+    fetch('/api/albums?type=' + mediaType)
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        if (data.error === 'permission') {
+          st.textContent = 'Chưa cấp quyền đọc ảnh/video. Mở lại app và cho phép.';
+          return;
+        }
+        albums = data.albums || [];
+        albumHolder.innerHTML = '';
+        if (!albums.length) {
+          st.textContent = 'Không tìm thấy ' + (mediaType === 'image' ? 'ảnh' : 'video') + ' nào.';
+          return;
+        }
+        albumSel = VRX.makeSelect(albumHolder, {
+          label: 'Thư mục (' + albums.length + ')',
+          value: albums[0].id,
+          items: albums.map(function (a) {
+            return {id: a.id, name: a.name + ' (' + a.count + ')'};
+          }),
+          onPick: function (id) {
+            albums.forEach(function (a) { if (String(a.id) === String(id)) loadAlbumItems(a); });
+          }
+        });
+        loadAlbumItems(albums[0]);
+      })
+      .catch(function (e) { st.textContent = 'Lỗi tải thư mục: ' + e; });
+  }
+
+  function loadAlbumItems(album) {
+    currentAlbum = album;
+    page = 0;
+    var st = $('#galleryStatus');
+    st.textContent = 'Đang mở ' + album.name + '...';
+    $('#grid').innerHTML = '';
+
+    fetch('/api/media?type=' + mediaType + '&bucket=' + encodeURIComponent(album.id) + '&limit=500')
+      .then(function (r) { return r.json(); })
+      .then(function (data) {
+        currentItems = data.items || [];
+        if (!currentItems.length) { st.textContent = 'Thư mục rỗng.'; return; }
+        st.textContent = album.name + ' - ' + currentItems.length + ' mục';
+        renderPage();
+      })
+      .catch(function (e) { st.textContent = 'Lỗi tải mục: ' + e; });
+  }
+
+  $('#reload').addEventListener('click', function () {
+    if (currentAlbum) loadAlbumItems(currentAlbum); else loadAlbums();
+  });
+
+  /* The bridge takes a plain "uri|0/1" per line, not JSON. */
+  function itemsPayload() {
+    return currentItems.map(function (it) {
+      return it.uri + '|' + (it.video ? '1' : '0');
+    }).join('\n');
+  }
+
+  function startAlbum(index) {
+    if (!currentItems.length) return;
+    call('openAlbum', itemsPayload(), index, projection,
+         currentAlbum ? currentAlbum.name : '');
+  }
+
+  $('#playAll').addEventListener('click', function () {
+    if (!currentItems.length) {
+      $('#galleryStatus').textContent = 'Chọn một thư mục trước đã.';
+      return;
+    }
+    startAlbum(0);
+  });
+  $('#slidePrev').addEventListener('click', function () { call('slidePrev'); });
+  $('#slideNext').addEventListener('click', function () { call('slideNext'); });
+  $('#slideStop').addEventListener('click', function () { call('stopAlbum'); });
+
+  /* ---- pc -------------------------------------------------------------- */
+  $('#connect').addEventListener('click', function () {
+    var h = $('#host').value.trim();
+    var p = parseInt($('#port').value, 10) || 47810;
+    if (h) call('connectPc', h, p);
+  });
+  $('#disconnect').addEventListener('click', function () { call('disconnectPc'); });
+
+  var pcBox = $('#pcControls');
+  VRX.makeToggle(pcBox, 'headMouseOn', 'Đầu làm chuột');
+  (function () {
+    var mk = function (label, fn) {
+      var b = el('button', null, label);
+      b.addEventListener('click', fn);
+      pcBox.appendChild(b);
+    };
+    mk('Chuột trái', function () { call('pcButton', 1, true); call('pcButton', 1, false); });
+    mk('Chuột phải', function () { call('pcButton', 2, true); call('pcButton', 2, false); });
+    mk('Esc', function () { call('pcKey', 111, true); call('pcKey', 111, false); });
+    mk('Enter', function () { call('pcKey', 66, true); call('pcKey', 66, false); });
+    mk('Thử kết nối lại', function () { call('pcRetry'); });
+  })();
+
+  $('#discover').addEventListener('click', function () {
+    var box = $('#found');
+    box.innerHTML = '';
+    box.appendChild(el('span', 'hint', 'Đang tìm...'));
+    setTimeout(function () {
+      var raw = call('discoverPc');
+      box.innerHTML = '';
+      var ips = (raw || '').match(/"ip":"([0-9.]+)"/g) || [];
+      if (!ips.length) {
+        box.appendChild(el('span', 'hint', 'Không thấy server. Kiểm tra firewall và Wi-Fi.'));
+        return;
+      }
+      ips.forEach(function (m) {
+        var ip = m.split('"')[3];
+        var b = el('button', 'good small', ip);
+        b.addEventListener('click', function () { $('#host').value = ip; });
+        box.appendChild(b);
+      });
+    }, 50);
+  });
+
+  /* ---- view tab --------------------------------------------------------
+     One section at a time, picked from a list. Stacked, these cards were over
+     2000 px tall inside an 800 px panel, so most of them sat off-screen. */
+
+  var SPACE_COLORS = [
+    ['', 'Theo theme'], ['#FFFFFF', 'Trắng'], ['#EAF1FA', 'Xanh rất nhạt'],
+    ['#F3EFE4', 'Kem nhạt'], ['#C9D4E4', 'Xám xanh'], ['#000000', 'Đen tuyền'],
+    ['#0A1020', 'Xanh đêm'], ['#08170F', 'Xanh lá sâu'], ['#1B0C1E', 'Tím thẫm'],
+    ['#1A120B', 'Nâu ấm']
+  ];
+
+  var SPACE_STYLES = ['Lưới', 'Trơn', 'Sao đêm', 'Rạp phim', 'Dải ngang',
+                      'Tinh vân', 'Hoàng hôn', 'Sân bàn cờ', 'Chân trời', 'Neon dọc'];
+
+  var SIZE_PRESETS = [['Làm việc', 70], ['Lớn', 90], ['Rạp phim', 120],
+                      ['IMAX', 160], ['Bao quanh', 220]];
+
+  var VIEW_FLAGS = [
+    ['srcFlipX', 'Ảnh: đảo trái-phải'],
+    ['srcFlipY', 'Ảnh: đảo trên-dưới'],
+    ['flipX', 'Cả màn: gương ngang'],
+    ['flipY', 'Cả màn: lật dọc'],
+    ['swapEyes', 'Đổi mắt trái/phải'],
+    ['invertHead', 'Điện thoại lật ngược']
+  ];
+
+  var SECTIONS = [
+    {id: 'color', name: '1. Màu sắc và không gian', build: buildColors},
+    {id: 'screen', name: '2. Kích thước màn hình ảo', build: buildScreen},
+    {id: 'gaze', name: '3. Cách bấm nút', build: buildGaze},
+    {id: 'flip', name: '4. Chiều hình ảnh', build: buildFlips},
+    {id: 'lens', name: '5. Ống kính', build: buildLens}
+  ];
+
+  function buildColors(box) {
+    var list = VRX.themes().map(function (t) {
+      return {id: t.id, name: t.name, color: t.accent};
+    });
+    VRX.makeSelect(box, {
+      label: 'Theme (nút bấm + không gian VR)', items: list, value: call('theme'),
+      onPick: function (id) { VRX.setTheme(id); }
+    });
+    VRX.makeSelect(box, {
+      label: 'Màu không gian nền',
+      items: SPACE_COLORS.map(function (c) { return {id: c[0], name: c[1], color: c[0] || null}; }),
+      value: call('spaceColor') || '',
+      onPick: function (v) { call('setSpaceColor', v); }
+    });
+    VRX.makeSelect(box, {
+      label: 'Kiểu không gian',
+      items: SPACE_STYLES.map(function (n, i) { return {id: String(i), name: (i + 1) + '. ' + n}; }),
+      value: String(parseInt(call('spaceStyle'), 10) || 0),
+      onPick: function (v) { call('setSpaceStyle', parseInt(v, 10)); }
+    });
+    VRX.makeSelect(box, {
+      label: 'Nền không gian',
+      items: [{id: '0', name: 'Không gian theo theme'},
+              {id: '1', name: 'Camera thật (nhìn xuyên)'},
+              {id: '2', name: 'Màu đơn sắc'}],
+      value: String(call('background') || 0),
+      onPick: function (v) { call('setBackground', parseInt(v, 10)); }
+    });
+    VRX.makeToggle(box, 'showGrid', 'Vẽ hoa văn nền');
+  }
+
+  function buildScreen(box) {
+    var spanStep;
+    VRX.makeSelect(box, {
+      label: 'Cỡ sẵn',
+      items: SIZE_PRESETS.map(function (p) { return {id: String(p[1]), name: p[0] + ' - ' + p[1]}; }),
+      value: String(Math.round(parseFloat(call('getSetting', 'panelSpan')) || 0)),
+      onPick: function (v) {
+        call('setZoom', parseFloat(v));
+        if (spanStep) spanStep.refresh();
+      }
+    });
+    spanStep = VRX.makeSlider(box, {key: 'panelSpan', label: 'Độ to màn hình ảo (độ)',
+      min: 30, max: 320, step: 5, def: 78});
+    VRX.makeSlider(box, {key: 'panelDist', label: 'Khoảng cách (m)',
+      min: 1.2, max: 12, step: 0.2, def: 3});
+    VRX.makeSlider(box, {key: 'panelCurve', label: 'Độ cong (0 phẳng - 1 cong)',
+      min: 0, max: 1, step: 0.1, def: 1});
+    VRX.makeSlider(box, {key: 'mediaZoom', label: 'Hệ số phóng to thêm',
+      min: 0.5, max: 2.5, step: 0.1, def: 1});
+  }
+
+  function buildGaze(box) {
+    VRX.makeSelect(box, {
+      label: 'Cách bấm nút',
+      items: [{id: '0', name: 'Chạm màn hình điện thoại'},
+              {id: '1', name: 'Nhìn giữ vào nút'}],
+      value: String(call('selectMode') || 0),
+      onPick: function (v) { call('setSelectMode', parseInt(v, 10)); }
+    });
+    VRX.makeSlider(box, {key: 'dwell', label: 'Thời gian nhìn để bấm (ms)',
+      min: 500, max: 6000, step: 250, def: 2000});
+    VRX.makeSlider(box, {key: 'dwellCool', label: 'Nghỉ giữa hai lần bấm (ms)',
+      min: 200, max: 3000, step: 100, def: 900});
+    /* 'Cho phep nhin de bam' was here. It said the same thing as the
+       tap/gaze mode and could contradict it, leaving nothing pressable -
+       the mode switch is the one control now. See VrShell. */
+    VRX.makeToggle(box, 'gazeMouse', 'Nhìn điều khiển chuột máy tính');
+    box.appendChild(el('div', 'hint',
+      'Chạm màn hình bấm được cả link trên trang web, và GIỮ rồi VUỐT trên mặt kính '
+      + 'thì cuộn trang y như vuốt điện thoại. Nhìn để bấm chỉ áp dụng cho các nút '
+      + 'của ứng dụng, và đồng hồ chỉ đếm lại khi mắt rời khỏi nút; ở chế độ này '
+      + 'trang web có hai vùng cuộn sáng lên ở cạnh trên và cạnh dưới - nhìn vào đó '
+      + 'là trang được vuốt đi.'));
+  }
+
+  function buildFlips(box) {
+    VIEW_FLAGS.forEach(function (f) { VRX.makeFlagToggle(box, f[0], f[1]); });
+    box.appendChild(el('div', 'hint',
+      'Hai mục "Ảnh:" chỉ đảo hình ảnh nhận vào (màn hình máy tính, ảnh, video). '
+      + 'Hai mục "Cả màn:" đảo toàn bộ, kể cả chữ và nút của app - chỉ dùng khi '
+      + 'điện thoại nằm ngược trong kính.'));
+  }
+
+  function buildLens(box) {
+    VRX.makeSlider(box, {key: 'ipd', label: 'IPD - khoảng cách hai mắt (m)',
+      min: 0.052, max: 0.076, step: 0.001, def: 0.064});
+    VRX.makeSlider(box, {key: 'fov', label: 'Trường nhìn FOV (độ)',
+      min: 60, max: 110, step: 2, def: 82});
+    VRX.makeSlider(box, {key: 'k1', label: 'Biến dạng ống kính k1',
+      min: 0, max: 0.8, step: 0.02, def: 0.34});
+    VRX.makeSlider(box, {key: 'k2', label: 'Biến dạng ống kính k2',
+      min: 0, max: 0.6, step: 0.02, def: 0.18});
+    VRX.makeSlider(box, {key: 'lensScale', label: 'Tỷ lệ sau biến dạng',
+      min: 0.5, max: 1.2, step: 0.02, def: 0.72});
+    VRX.makeSlider(box, {key: 'lensCx', label: 'Tâm thấu kính (trái/phải)',
+      min: 0.35, max: 0.65, step: 0.01, def: 0.5});
+    VRX.makeSlider(box, {key: 'ss', label: 'Siêu lấy mẫu (nét hơn, nặng hơn)',
+      min: 0.7, max: 1.8, step: 0.05, def: 1.15});
+    VRX.makeToggle(box, 'distortion', 'Bật biến dạng ống kính');
+    var b = el('button', null, 'Mặc định ống kính');
+    b.addEventListener('click', function () { call('resetOptics'); showSection(currentSection); });
+    box.appendChild(b);
+  }
+
+  var currentSection = 'color';
+  function showSection(id) {
+    currentSection = id;
+    var box = $('#viewBody');
+    box.innerHTML = '';
+    SECTIONS.forEach(function (s) { if (s.id === id) s.build(box); });
+  }
+  VRX.makeSelect($('#sectionPicker'), {
+    label: 'Mục cài đặt', items: SECTIONS, value: currentSection, cols: 1,
+    onPick: showSection
+  });
+  showSection(currentSection);
+
+  VRX.makeSelect($('#modePicker'), {
+    label: 'Cách bấm nút (Volume+ để đổi nhanh)',
+    items: [{id: '0', name: 'Chạm màn hình điện thoại'},
+            {id: '1', name: 'Nhìn giữ vào nút'}],
+    value: String(call('selectMode') || 0),
+    cols: 1,
+    onPick: function (v) { call('setSelectMode', parseInt(v, 10)); }
+  });
+
+  $('#recenter3').addEventListener('click', function () { call('recenterIn', 3); });
+  $('#recenter').addEventListener('click', function () { call('recenter'); });
+
+  /* ---- periodic refresh ------------------------------------------------ */
+  setInterval(function () {
+    $('#pcStatus').textContent = call('pcStatus') || 'chưa kết nối';
+
+    var ss;
+    try { ss = JSON.parse(call('slideState') || '{}'); } catch (e) { ss = {}; }
+    $('#slideInfo').textContent = ss.on
+      ? (ss.album || 'thư mục') + ' ' + ss.index + '/' + ss.count + (ss.video ? ' (video)' : '')
+      : 'chưa chạy';
+
+    var s = call('status');
+    if (s) $('#status').textContent = s;
+  }, 1500);
+
+  /* Opened as /?tab=gallery (photo mode) so the right tab is already up. */
+  (function () {
+    var m = location.search.match(/tab=([a-z]+)/);
+    var b = m && document.querySelector('.tabs button[data-tab="' + m[1] + '"]');
+    if (b) b.click();
+  })();
+
+  $('#host').value = call('getSetting', 'pcHost') || '';
+  // The address bar shows the last real site, never our own 127.0.0.1 UI page.
+  (function () {
+    var last = String(call('getSetting', 'lastUrl') || '');
+    $('#url').value = last.indexOf('http://127.0.0.1') === 0 ? '' : last;
+  })();
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+tools/jdk/
+tools/gradle/
+tools/android-sdk/
+output/
+android-app/local.properties
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+pc-server/bin/
+pc-server/.venv/
+pc-server/build/
+pc-server/dist/
+pc-server/__pycache__/

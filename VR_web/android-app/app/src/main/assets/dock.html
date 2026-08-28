@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ứng dụng</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="dock">
+
+<!--
+  The dock: the things the app can be, and the switches you reach for most,
+  always in the same place, low in front of you. Nothing here hides behind a
+  menu.
+
+  Loaded as /dock.html?min=1 it collapses to a single tab that brings the
+  buttons back - that is the state "hide every button" leaves behind, because a
+  headset with no visible control has no way out of it. The shell parks that
+  tab BEHIND the viewer (see DOCK_HIDDEN_YAW), so it is a half turn away
+  instead of hanging in the bottom of the picture you were trying to watch.
+
+  "Điện thoại này làm server" is not here any more: it leaves VR the moment you
+  press it, so it belongs on the launcher screen it takes you back to.
+-->
+<div class="dock-wrap">
+  <div class="cols3" id="apps"></div>
+  <!-- Volume lives here, under the screen, where a hand reaches without turning
+       the head. It used to be a tab on the board behind the shoulder. -->
+  <div class="cols6" id="vol"></div>
+  <!-- Brightness, same shape. Set on the window, so automatic brightness cannot
+       dim the headset in the middle of what you are watching. -->
+  <div class="cols6" id="bright"></div>
+</div>
+
+<div class="status" id="st"></div>
+
+<script src="/app.js"></script>
+<script>
+(function () {
+  var call = VRX.call, $ = VRX.$;
+  var minimal = /min=1/.test(String(location.search || ''));
+
+  /* Collapsed: one button, so it wants a much narrower logical canvas than the
+     full dock - the same button drawn on a 900 px canvas would be a speck. */
+  VRX.fit(minimal ? 300 : 900);
+  VRX.applyTheme();
+
+  var box = $('#apps');
+
+  if (minimal) {
+    document.body.classList.add('dock-min');
+    var showBtn = VRX.iconButton(box, '↺', 'Hiện lại nút',
+        function () { call('showChrome'); }, 'primary');
+    // Pressable by staring whatever the select mode is: this is the only control
+    // left on screen, so it cannot depend on being able to tap the glass.
+    showBtn.setAttribute('data-dwell', 'always');
+    $('#st').textContent = '';
+    return;
+  }
+
+  VRX.iconButton(box, '🌐', 'VR Browser', function () {
+    call('home');
+  }, 'primary');
+
+  VRX.iconButton(box, '🖥', 'Stream máy tính', function () {
+    var host = call('getSetting', 'pcHost');
+    var port = parseInt(call('getSetting', 'pcPort'), 10) || 47810;
+    if (host) call('connectPc', host, port);
+    else call('open', call('serverBase') + '/?tab=pc');
+  });
+
+  VRX.iconButton(box, '🖼', 'Thư viện ảnh', function () {
+    call('open', call('serverBase') + '/?tab=gallery');
+  });
+
+  /* Rear lens on the whole screen, with the picture or model picked on the
+     launcher floating in the middle of it. */
+  var camBtn = VRX.iconButton(box, '📷', 'Camera sau', function () {
+    call('toggleCameraView');
+    paint();
+  });
+
+  /* Same list, next entry. Says what is up right now, because a button called
+     "next" with nothing to go next to is a button that looks broken. */
+  var swapBtn = VRX.iconButton(box, '🔄', 'Đổi hình đè', function () {
+    call('nextOverlay');
+    paint();
+  });
+
+  /* The thing is always straight ahead now and the VIEW goes round it, so
+     there is nothing left to re-aim - only how close it is. The two arrows on
+     the control board move it; this puts it back to arm's length. */
+  VRX.iconButton(box, '◎', 'Khoảng cách mặc định', function () {
+    call('recentreOverlay');
+  });
+
+  /* Off by default: a thing that turns by itself cannot be looked round. */
+  var spinBtn = VRX.iconButton(box, '↻', 'Mô hình tự quay', function () {
+    call('toggleOverlaySpin');
+    paint();
+  });
+
+  var game = VRX.iconButton(box, '⚽', 'Trò chơi quả bóng', function () {
+    if (call('ballGameOn') === true) call('stopBallGame');
+    else call('startBallGame');
+    paint();
+  });
+
+  /* How a button gets pressed. It was only on the control board behind your
+     shoulder, which is a long way to go for the switch you flip most. */
+  var modeBtn = VRX.iconButton(box, '☝', 'Cách bấm', function () {
+    call('toggleSelectMode');
+    paint();
+  });
+
+  /* Steps through the five screen sizes instead of hunting for a slider. */
+  var sizeBtn = VRX.iconButton(box, '⤢', 'Cỡ màn hình', function () {
+    call('cycleScreenSize');
+    paint();
+  });
+
+  /* Everything off but the picture. Comes back from the small tab this leaves
+     behind, or with the phone's Back key. */
+  var hideBtn = VRX.iconButton(box, '👁', 'Ẩn hết nút', function () {
+    call('toggleChrome');
+  }, 'danger');
+  hideBtn.setAttribute('data-dwell', 'always');   // always a stare away
+
+  /* Volume in steps: a slider needs a drag, and a drag with your eyes is not a
+     thing. The step nearest the real level is lit, so the row is also a gauge. */
+  var VOL_STEPS = [['🔇', 0], ['20', 20], ['40', 40], ['60', 60], ['80', 80], ['100', 100]];
+  var volBox = $('#vol');
+  var volButtons = [];
+  VOL_STEPS.forEach(function (v) {
+    var b = VRX.el('button', 'small', v[0]);
+    b.addEventListener('click', function () { call('setVolumePercent', v[1]); paint(); });
+    volBox.appendChild(b);
+    volButtons.push([b, v[1]]);
+  });
+
+  /* Brightness, in the same steps. "auto" hands it back to the system. */
+  var BRIGHT_STEPS = [['auto', 0], ['20', 20], ['40', 40], ['60', 60], ['80', 80], ['100', 100]];
+  var brightBox = $('#bright');
+  var brightButtons = [];
+  BRIGHT_STEPS.forEach(function (v) {
+    var b = VRX.el('button', 'small', v[0]);
+    b.addEventListener('click', function () { call('setBrightnessPercent', v[1]); paint(); });
+    brightBox.appendChild(b);
+    brightButtons.push([b, v[1]]);
+  });
+
+  function paint() {
+    var now = parseInt(call('volumePercent'), 10) || 0;
+    volButtons.forEach(function (e) {
+      e[0].className = Math.abs(now - e[1]) <= 10 ? 'small primary' : 'small';
+    });
+
+    var br = parseInt(call('brightnessPercent'), 10) || 0;
+    brightButtons.forEach(function (e) {
+      var on = e[1] === 0 ? br === 0 : (br !== 0 && Math.abs(br - e[1]) <= 10);
+      e[0].className = on ? 'small good' : 'small';
+    });
+
+    var on = call('ballGameOn') === true;
+    game.className = on ? 'stack on' : 'stack';
+    VRX.setLabel(game, on ? 'Thoát trò chơi' : 'Trò chơi quả bóng');
+
+    var cam = call('cameraViewOn') === true;
+    camBtn.className = cam ? 'stack on' : 'stack';
+    VRX.setLabel(camBtn, cam ? 'Tắt camera sau' : 'Camera sau');
+
+    var n = parseInt(call('overlayCount'), 10) || 0;
+    var name = String(call('overlayName') || '');
+    VRX.setLabel(swapBtn, n === 0
+      ? 'Chưa thêm hình đè'
+      : (name ? 'Đổi: ' + name.slice(0, 22) : 'Đổi hình đè (' + n + ')'));
+    swapBtn.className = (n > 0 && name) ? 'stack on' : 'stack';
+
+    var spin = call('overlaySpinning') === true;
+    spinBtn.className = spin ? 'stack on' : 'stack';
+    VRX.setLabel(spinBtn, spin ? 'Mô hình: tự quay'
+                               : 'Mô hình: đứng yên');
+
+    var gaze = call('selectMode') === 1;
+    modeBtn.className = gaze ? 'stack on' : 'stack';
+    VRX.setLabel(modeBtn, gaze
+      ? 'Bấm: nhìn ' + ((parseInt(call('dwellMs'), 10) || 2000) / 1000).toFixed(1) + 's'
+      : 'Bấm: chạm màn hình');
+
+    VRX.setLabel(sizeBtn, 'Cỡ: ' + String(call('screenSizeName') || '-'));
+  }
+  paint();
+
+  setInterval(function () {
+    paint();
+    var s = call('status');
+    var br2 = parseInt(call('brightnessPercent'), 10) || 0;
+    $('#st').textContent = 'Tiếng ' + (parseInt(call('volumePercent'), 10) || 0) + '%'
+      + ' | Sáng ' + (br2 === 0 ? 'tự động' : br2 + '%')
+      + ' | ' + (call('selectMode') === 1
+          ? 'nhìn mép trên/dưới trang web để cuộn'
+          : 'giữ và vuốt trên mặt kính để cuộn')
+      + (s ? ' | ' + s : '');
+  }, 1200);
+})();
+</script>
+</body>
+</html>

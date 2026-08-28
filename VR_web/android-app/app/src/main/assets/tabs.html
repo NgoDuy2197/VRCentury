@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tab đang mở</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body class="sky">
+
+<!--
+  The ceiling. Look up and you get the list of open tabs plus the shortcuts,
+  which is the one place they never cover the thing you are reading.
+-->
+<div class="sky-wrap">
+  <div class="row">
+    <span class="pill grow" id="tabInfo">Tab đang mở</span>
+    <button id="newTab" class="primary small">+ Tab mới</button>
+    <button id="closeTab" class="danger small">Đóng tab này</button>
+  </div>
+
+  <div class="cols4" id="tabList"></div>
+
+  <div class="sky-cols">
+    <div class="sky-col">
+      <h2>Mở nhanh</h2>
+      <div class="list" id="quick"></div>
+    </div>
+    <div class="sky-col">
+      <div class="row">
+        <h2 class="grow" style="margin:0">Đã gõ / đã tìm</h2>
+        <button id="clearHist" class="small danger">🗑 Xoá</button>
+      </div>
+      <div class="list" id="hist"></div>
+    </div>
+  </div>
+</div>
+
+<script src="/app.js"></script>
+<script>
+(function () {
+  var call = VRX.call, $ = VRX.$, el = VRX.el;
+  VRX.fit(900);
+  VRX.applyTheme();
+
+  $('#newTab').addEventListener('click', function () {
+    call('newTab', call('serverBase') + '/');
+    refresh(true);
+  });
+  $('#closeTab').addEventListener('click', function () {
+    call('closeFocused');
+    setTimeout(function () { refresh(true); }, 250);
+  });
+
+  /* ---- open tabs, numbered so they can be picked at a glance ---- */
+  var lastKey = '';
+  function refresh(force) {
+    var raw = call('windows');
+    if (!force && raw === lastKey) return;
+    lastKey = raw;
+    var list;
+    try { list = JSON.parse(raw || '[]'); } catch (e) { list = []; }
+
+    var box = $('#tabList');
+    box.innerHTML = '';
+    $('#tabInfo').textContent = list.length
+      ? list.length + ' tab đang mở - bấm số để chuyển'
+      : 'Chưa có tab nào - bấm "+ Tab mới"';
+
+    list.forEach(function (w, i) {
+      var name = String(w.title || 'trang')
+        .replace(/^https?:\/\//, '')
+        .slice(0, 18);
+      var b = VRX.iconButton(box, String(i + 1), name, function () {
+        call('focusWindow', w.id);
+        refresh(true);
+      }, w.focused ? 'on' : null);
+      b.title = w.title || '';
+    });
+  }
+
+  /* ---- two columns of shortcuts: fixed ones, and ones you typed ---- */
+  var QUICK = [
+    // A leading "m!" means: open this as the mobile site. A mobile HOST asked
+    // for with a desktop user agent only redirects to the desktop one.
+    ['YouTube', 'm!https://m.youtube.com'],
+    ['Google', 'https://www.google.com'],
+    ['Wikipedia', 'https://vi.wikipedia.org'],
+    ['Facebook', 'm!https://m.facebook.com'],
+    ['Netflix', 'https://www.netflix.com'],
+    ['Trang chủ VR', '']
+  ];
+  var qbox = $('#quick');
+  QUICK.forEach(function (q) {
+    var b = el('button', 'small', q[0]);
+    b.addEventListener('click', function () {
+      var u = q[1] || (call('serverBase') + '/');
+      if (u.indexOf('m!') === 0) call('openMobile', u.slice(2));
+      else call('open', u);
+    });
+    qbox.appendChild(b);
+  });
+
+  function renderHistory() {
+    var box = $('#hist');
+    box.innerHTML = '';
+    var n = 0;
+    String(call('history') || '').split('\n').forEach(function (u) {
+      var url = u.trim();
+      if (!url || n >= 9) return;
+      n++;
+      var bare = url.replace(/^https?:\/\//, '').replace(/^www\./, '');
+      var b = el('button', 'hist',
+          bare.length > 40 ? (bare.slice(0, 24) + '…' + bare.slice(-12)) : bare);
+      b.title = url;
+      b.addEventListener('click', function () { call('open', url); });
+      box.appendChild(b);
+    });
+    if (!n) box.appendChild(el('span', 'hint', 'Chưa gõ địa chỉ nào.'));
+  }
+
+  $('#clearHist').addEventListener('click', function () {
+    call('clearHistory');
+    renderHistory();
+  });
+
+  refresh(true);
+  renderHistory();
+  setInterval(function () { refresh(false); renderHistory(); }, 2000);
+})();
+</script>
+</body>
+</html>

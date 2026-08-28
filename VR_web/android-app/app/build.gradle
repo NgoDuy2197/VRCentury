@@ -1,0 +1,54 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.dsoft.vrcentury'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.dsoft.vrcentury"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+        }
+        debug {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packagingOptions {
+        resources.excludes += ['META-INF/*']
+    }
+
+    // The .task bundle is memory-mapped by MediaPipe straight out of the APK.
+    // A compressed asset cannot be mapped, so it must be stored as-is.
+    androidResources {
+        noCompress += ['task']
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+dependencies {
+    // The one exception to the framework-only rule, and it is a deliberate
+    // trade: hand tracking by skin colour is a guess, and MediaPipe's hand
+    // landmarker is a measurement. 21 joints per hand instead of a blob, so a
+    // fist is a fist and a pinch is a pinch rather than a fill ratio. Costs an
+    // 8 MB model in assets and an online build.
+    implementation 'com.google.mediapipe:tasks-vision:0.10.26.1'
+}
