@@ -36,6 +36,10 @@ import java.util.List;
  * What it does not read: animation, skinning, morph targets, cameras, lights,
  * KHR_draco compression, and any texture or buffer stored as a separate file
  * next to the .glb - a single file is the point.
+ *
+ * It is also the shape every textured model ends up in: {@link FbxModel} reads
+ * a completely different container and hands its parts to {@link #of}, so the
+ * renderer has one textured-model type to draw rather than one per format.
  */
 public final class GlbModel {
 
@@ -136,6 +140,25 @@ public final class GlbModel {
     }
 
     // ---- parsing ---------------------------------------------------------
+
+    /**
+     * Wraps parts produced by another reader - .fbx, which is a completely
+     * different container but ends in exactly this: triangle lists, each with a
+     * colour and maybe a texture. Normalising, uploading and drawing are shared
+     * from here on, so the renderer only ever sees one kind of textured model.
+     *
+     * @return the model, or null when none of the parts are drawable.
+     */
+    public static GlbModel of(List<Part> parts, boolean truncated) {
+        GlbModel out = new GlbModel();
+        for (Part p : parts) {
+            if (p != null && p.pos != null && p.vertexCount >= 3) out.parts.add(p);
+        }
+        if (out.parts.isEmpty()) return null;
+        out.truncated = truncated;
+        out.normalise();
+        return out;
+    }
 
     /** @return the model, or null when the stream holds nothing drawable. */
     public static GlbModel parse(InputStream in) throws IOException {

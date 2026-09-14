@@ -28,7 +28,7 @@
     </div>
     <div class="sky-col">
       <div class="row">
-        <h2 class="grow" style="margin:0">Đã gõ / đã tìm</h2>
+        <h2 class="grow" style="margin:0">Trang đã xem</h2>
         <button id="clearHist" class="small danger">🗑 Xoá</button>
       </div>
       <div class="list" id="hist"></div>
@@ -104,19 +104,11 @@
   function renderHistory() {
     var box = $('#hist');
     box.innerHTML = '';
-    var n = 0;
-    String(call('history') || '').split('\n').forEach(function (u) {
-      var url = u.trim();
-      if (!url || n >= 9) return;
-      n++;
-      var bare = url.replace(/^https?:\/\//, '').replace(/^www\./, '');
-      var b = el('button', 'hist',
-          bare.length > 40 ? (bare.slice(0, 24) + '…' + bare.slice(-12)) : bare);
-      b.title = url;
-      b.addEventListener('click', function () { call('open', url); });
-      box.appendChild(b);
+    var list = VRX.historyList(9);
+    list.forEach(function (e) {
+      VRX.historyButton(box, e, function (url) { call('open', url); });
     });
-    if (!n) box.appendChild(el('span', 'hint', 'Chưa gõ địa chỉ nào.'));
+    if (!list.length) box.appendChild(el('span', 'hint', 'Chưa mở trang nào.'));
   }
 
   $('#clearHist').addEventListener('click', function () {

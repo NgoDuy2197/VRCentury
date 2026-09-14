@@ -90,6 +90,17 @@ public class Prefs {
     public boolean tapToSelect()  { return selectMode() == SELECT_TAP; }
     /** How long the gaze must leave a button before it can fire again, ms. */
     public int dwellCooldownMs()  { return i("dwellCool", 900); }
+
+    /**
+     * Whether a page may open a second window - target="_blank", window.open,
+     * and everything a popup script tries.
+     *
+     * On by default, which means BLOCKED by default. A tab in here is a screen
+     * hanging in the room, and a site that opens three of them has furnished
+     * the room for you; worse, the ones nobody asked for are the ones that open
+     * by themselves. Links that need their own window still have "Tab mới".
+     */
+    public boolean blockPopups()  { return b("blockPopups", true); }
     /**
      * Scroll by staring at the top/bottom edge of a panel. Off by default now
      * that every scrollable page carries its own translucent scroll buttons -
@@ -174,26 +185,91 @@ public class Prefs {
     /** Page zoom for web panels, per cent. */
     public int pageZoom()         { return i("pageZoom", 100); }
 
-    // ---- address history --------------------------------------------------
-    private static final int HISTORY_MAX = 12;
+    // ---- browsing history ---------------------------------------------------
+    /**
+     * Every page visited, newest first, one per line as {@code url \t title}.
+     *
+     * It used to hold only what had been TYPED into the address bar, which on
+     * any real site is one entry - the domain you started at - while the twenty
+     * pages you actually read left no trace. The pages are what a history is
+     * for, so they are recorded as the window arrives at them; see
+     * WebPanelSource.doUpdateVisitedHistory.
+     *
+     * A page seen again moves back to the front rather than appearing twice,
+     * and the title is allowed to arrive late: it comes from a different
+     * callback than the address does, so the first record of a page is often
+     * addressed but unnamed and gets its name a moment later.
+     */
+    private static final int HISTORY_MAX = 60;
 
-    /** Addresses typed or searched before, newest first, one per line. */
+    private static final char HISTORY_SEP = '\t';
+
     public String history()       { return s("urlHistory", ""); }
 
-    /** Pushes an address to the front, dropping any older copy of it. */
-    public void addHistory(String url) {
-        if (url == null) return;
+    public void addHistory(String url) { addHistory(url, null); }
+
+    public void addHistory(String url, String title) {
+        String next = pushHistory(history(), url, title);
+        if (next != null) setS("urlHistory", next);
+    }
+
+    /**
+     * The list with this page moved to the front. Kept pure and separate from
+     * the store so the ordering rules can be read - and checked - on their own.
+     *
+     * @return the new list, or null when there is nothing to record.
+     */
+    static String pushHistory(String existing, String url, String title) {
+        if (url == null) return null;
         String u = url.trim();
-        if (u.isEmpty() || u.startsWith("http://127.0.0.1") || u.startsWith("about:")) return;
-        StringBuilder sb = new StringBuilder(u);
+        if (!worthRecording(u)) return null;
+        String t = clean(title);
+
+        String[] lines = existing == null ? new String[0] : existing.split("\n");
+
+        // The line this page will become. A record arriving without a title
+        // inherits the one it had before - the address is reported the moment
+        // the window commits to the page and the name follows on its own
+        // callback, so the nameless record is the earlier of the two, not a
+        // page that has lost its name.
+        String head = t.isEmpty() ? u : (u + HISTORY_SEP + t);
+        if (t.isEmpty()) {
+            for (String old : lines) {
+                String o = old.trim();
+                int sep = o.indexOf(HISTORY_SEP);
+                if (sep > 0 && o.substring(0, sep).equals(u)) { head = o; break; }
+            }
+        }
+
+        StringBuilder sb = new StringBuilder(head);
         int n = 1;
-        for (String old : history().split("\n")) {
+        for (String old : lines) {
             String o = old.trim();
-            if (o.isEmpty() || o.equals(u) || n >= HISTORY_MAX) continue;
+            if (o.isEmpty() || n >= HISTORY_MAX) continue;
+            int sep = o.indexOf(HISTORY_SEP);
+            String oldUrl = sep < 0 ? o : o.substring(0, sep);
+            if (oldUrl.equals(u)) continue;      // this one just moved to the front
             sb.append('\n').append(o);
             n++;
         }
-        setS("urlHistory", sb.toString());
+        return sb.toString();
+    }
+
+    /** The app's own pages are furniture, not places the user went. */
+    private static boolean worthRecording(String u) {
+        return !(u.isEmpty()
+                || u.startsWith("http://127.0.0.1")
+                || u.startsWith("http://localhost")
+                || u.startsWith("about:")
+                || u.startsWith("data:")
+                || u.startsWith("file:"));
+    }
+
+    /** A title is one line: the separators are structure here. */
+    private static String clean(String s) {
+        if (s == null) return "";
+        String t = s.replace('\n', ' ').replace('\r', ' ').replace(HISTORY_SEP, ' ').trim();
+        return t.length() > 120 ? t.substring(0, 120) : t;
     }
 
     public void clearHistory()    { setS("urlHistory", ""); }
@@ -254,7 +330,7 @@ public class Prefs {
             "distortion", "edgeScroll", "headMouseOn", "handMirror", "handClick",
             "slideAuto", "slideLoop", "showGrid",
             "flipX", "flipY", "swapEyes", "invertHead", "gazeMouse", "handGestures",
-            "srcFlipX", "srcFlipY"
+            "srcFlipX", "srcFlipY", "blockPopups"
     };
 
     /** Stores a value coming from the web UI, using the declared type of the key. */
@@ -329,6 +405,7 @@ public class Prefs {
         switch (k) {
             case "distortion": return true;
             case "slideAuto": case "slideLoop": case "showGrid": return true;
+            case "blockPopups": return true;
             default: return false;
         }
     }

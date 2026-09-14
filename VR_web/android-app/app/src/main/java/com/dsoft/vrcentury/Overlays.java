@@ -81,10 +81,13 @@ public final class Overlays {
         return index >= 0 && index < all.size() ? all.get(index) : null;
     }
 
-    /** Best guess from a MIME type and a filename; .obj is the only model form. */
+    /** Best guess from a MIME type and a filename. */
     public static String guessKind(String mime, String name) {
         String n = name == null ? "" : name.toLowerCase(java.util.Locale.US);
-        if (n.endsWith(".obj") || n.endsWith(".glb") || n.endsWith(".gltf")) return KIND_MODEL;
+        if (n.endsWith(".obj") || n.endsWith(".glb") || n.endsWith(".gltf")
+                || n.endsWith(".fbx")) {
+            return KIND_MODEL;
+        }
         if (mime != null && mime.startsWith("image/")) return KIND_IMAGE;
         if (n.endsWith(".png") || n.endsWith(".jpg") || n.endsWith(".jpeg")
                 || n.endsWith(".gif") || n.endsWith(".webp") || n.endsWith(".bmp")) {

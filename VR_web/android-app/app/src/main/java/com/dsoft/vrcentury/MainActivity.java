@@ -222,8 +222,9 @@ public class MainActivity extends Activity {
                 + "chính giữa; nút \"Đổi hình đè\" chuyển sang cái kế tiếp.\n"
                 + "Ảnh: PNG / JPG / GIF / WEBP - GIF chạy động, PNG giữ nền trong suốt.\n"
                 + "Mô hình 3D: **.glb** (glTF 2.0) mang cả hình khối lẫn texture trong MỘT tệp - "
-                + "nên dùng cái này. Tệp .obj cũng đọc được nhưng không có vật liệu, "
-                + "chỉ hiện một màu theo theme. Mô hình tự quay chậm."));
+                + "nên dùng cái này. Tệp .fbx cũng có màu và texture, nhưng chỉ khi ảnh được "
+                + "nhúng thẳng vào tệp (khi xuất nhớ chọn Embed Media). Tệp .obj cũng đọc được "
+                + "nhưng không có vật liệu, chỉ hiện một màu theo theme. Mô hình tự quay chậm."));
         ov.addView(overlayPickRow());
         ov.addView(overlayList());
         root.addView(ov);
@@ -648,7 +649,7 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.addView(pickButton("Thêm ảnh / GIF", REQ_PICK_IMAGE));
-        row.addView(pickButton("Thêm mô hình 3D (.glb/.obj)", REQ_PICK_MODEL));
+        row.addView(pickButton("Thêm mô hình 3D (.glb/.fbx/.obj)", REQ_PICK_MODEL));
         return row;
     }
 
@@ -763,8 +764,8 @@ public class MainActivity extends Activity {
     private void pickOverlay(int req) {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         i.addCategory(Intent.CATEGORY_OPENABLE);
-        // A .obj has no registered MIME type on most devices, so the model
-        // picker has to offer everything and check the name afterwards.
+        // Neither .obj nor .fbx has a registered MIME type on most devices, so
+        // the model picker has to offer everything and check the name afterwards.
         i.setType(req == REQ_PICK_MODEL ? "*/*" : "image/*");
         i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

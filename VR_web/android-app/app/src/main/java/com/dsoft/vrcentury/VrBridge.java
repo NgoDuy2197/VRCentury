@@ -279,14 +279,27 @@ public class VrBridge {
     @JavascriptInterface
     public String toggleSelectMode() { return shell.toggleSelectMode(); }
 
-    // ---- address history --------------------------------------------------
+    // ---- browsing history ---------------------------------------------------
 
-    /** Addresses typed or searched before, newest first, one per line. */
+    /**
+     * Every page visited, newest first, one per line as {@code url \t title}.
+     * The title half is optional - a page recorded before it named itself has
+     * only an address. See {@code VRX.historyList} for the reader.
+     */
     @JavascriptInterface
     public String history() { return shell.prefs().history(); }
 
     @JavascriptInterface
     public void clearHistory() { shell.prefs().clearHistory(); }
+
+    // ---- popups -------------------------------------------------------------
+
+    /** True when a page is NOT allowed to open a second window by itself. */
+    @JavascriptInterface
+    public boolean blockPopups() { return shell.blockPopups(); }
+
+    @JavascriptInterface
+    public String toggleBlockPopups() { return shell.toggleBlockPopups(); }
 
     // ---- app switching ----------------------------------------------------
 
@@ -324,11 +337,9 @@ public class VrBridge {
 
     @JavascriptInterface
     public void back() {
-        // Back means the home page. It used to mean "one entry back in the
-        // history of whatever window is in front", which on a site that pushes
-        // history states as you browse - YouTube does it on every click - walks
-        // sideways forever and never arrives anywhere. In-page history is a
-        // separate button now, {@link #pageBack()}.
+        // Back leaves whatever layer you are in - the game, the album, the 360
+        // picture - and once those are off it is the PREVIOUS PAGE, then the
+        // home page when there is no previous page. See VrShell.goBack.
         if (!shell.goBack()) shell.toast("\u0110ang \u1edf trang ch\u1ee7");
     }
 

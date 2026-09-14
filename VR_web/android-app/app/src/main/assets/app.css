@@ -87,7 +87,13 @@ button.icon    { font-size: 22px; padding: 4px 10px; }
 /* Visited addresses: small type on two lines, so a panel shows a dozen of them
    instead of four. */
 button.hist    { font-size: 13px; line-height: 1.2; padding: 5px 8px; min-height: 40px;
-  white-space: normal; text-align: left; overflow-wrap: anywhere; }
+  white-space: normal; text-align: left; overflow-wrap: anywhere;
+  display: flex; flex-direction: column; align-items: stretch; gap: 2px; }
+/* The page's own name on top, its address under it in the dim colour: a list of
+   titles is readable at a glance and a list of addresses is not, but the
+   address is what tells two pages of the same site apart. */
+button.hist .ht { font-size: 13px; }
+button.hist .hu { font-size: 11px; color: var(--dim); }
 
 /* ---- switch row: a sentence on the left, its state as a pill on the right --
    A caption like "Nhin dieu khien chuot may tinh: TAT" is longer than any cell

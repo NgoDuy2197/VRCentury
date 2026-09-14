@@ -214,9 +214,10 @@ public class VrActivity extends Activity implements VrShell.ExitListener {
                 shell.onVolumeDown();
                 return true;
             case KeyEvent.KEYCODE_BACK:
-                // One step out first - the album, the video, the page you came
-                // from - and only leave VR when there is nothing left to leave.
-                if (!shell.goBack()) finish();
+                // Handled on the way UP, so the key can also be HELD - see
+                // onKeyLongPress. Tracking has to be started here or the long
+                // press is never reported.
+                event.startTracking();
                 return true;
             default:
                 break;
@@ -225,9 +226,31 @@ public class VrActivity extends Activity implements VrShell.ExitListener {
         return super.onKeyDown(keyCode, event);
     }
 
+    /**
+     * Back held down leaves VR outright.
+     *
+     * A short press is one step out of what you are in, and once the layers are
+     * off that step is the PREVIOUS PAGE - so a window that has been anywhere
+     * has a history to walk and Back stops being a way out of the app at all.
+     * Holding it is the way out that does not depend on where you have been.
+     */
+    @Override
+    public boolean onKeyLongPress(int keyCode, KeyEvent event) {
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            finish();
+            return true;
+        }
+        return super.onKeyLongPress(keyCode, event);
+    }
+
     @Override
     public boolean onKeyUp(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) return true;
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            // Cancelled means the long press already fired and took the app out.
+            if (event.isTracking() && !event.isCanceled() && !shell.goBack()) finish();
+            return true;
+        }
         if (isGamepad(event) && forwardKey(keyCode, false)) return true;
         return super.onKeyUp(keyCode, event);
     }

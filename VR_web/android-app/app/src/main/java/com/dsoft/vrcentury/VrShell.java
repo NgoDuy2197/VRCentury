@@ -10,6 +10,7 @@ import android.view.ViewGroup;
 import com.dsoft.vrcentury.gl.BallGame;
 import com.dsoft.vrcentury.gl.HandTracker;
 import com.dsoft.vrcentury.gl.HeadTracker;
+import com.dsoft.vrcentury.gl.FbxModel;
 import com.dsoft.vrcentury.gl.GlbModel;
 import com.dsoft.vrcentury.gl.ObjModel;
 import com.dsoft.vrcentury.gl.Panel;
@@ -318,11 +319,27 @@ public class VrShell {
 
     public Panel openWindow(String url) {
         WebPanelSource src = new WebPanelSource(ctx, webHost, PANEL_W, PANEL_H);
+        final Panel p = newPanel();
         src.setListener(new WebPanelSource.Listener() {
-            @Override public void onNewWindowRequested(String u) { openWindow(u); }
+            @Override public void onNewWindowRequested(String u) {
+                if (prefs.blockPopups()) {
+                    toast = "\u0110\u00e3 ch\u1eb7n trang t\u1ef1 m\u1edf tab m\u1edbi";
+                    return;
+                }
+                post(() -> openWindow(u));
+            }
             @Override public void onTitleChanged(WebPanelSource s, String t) { }
+            @Override public void onPageLoaded(WebPanelSource s, String u, String t) {
+                // Where the window IS, not where it was sent. A link followed
+                // inside the page, a redirect, a single-page app pushing its own
+                // history: all of them land here and none of them go through
+                // navigateHere, so this is the only place that sees them.
+                if (u == null || u.isEmpty()) return;
+                final boolean ours = u.startsWith(server.baseUrl());
+                post(() -> p.uiPanel = ours);
+                prefs.addHistory(u, t);
+            }
         });
-        Panel p = newPanel();
         p.source = src;
         p.title = url;
         // No stored cap: whether this window is a page of our own buttons (and
@@ -337,7 +354,10 @@ public class VrShell {
         src.loadUrl(url);
         placeNewWindow(p);               // beside the others, not instead of them
         prefs.setS("lastUrl", url);
-        prefs.addHistory(url);
+        // History is NOT written here. What was asked for and what the window
+        // arrives at are different things - a redirect, a search that resolves,
+        // a login wall - and the history wants the second one. onPageLoaded has
+        // it, and it also has every page reached after this one.
         return p;
     }
 
@@ -365,7 +385,6 @@ public class VrShell {
         target.uiPanel = url != null && url.startsWith(server.baseUrl());
         focused = target;
         prefs.setS("lastUrl", url);
-        prefs.addHistory(url);
         return target;
     }
 
@@ -511,6 +530,14 @@ public class VrShell {
      * all while a video was playing. Back has to mean back out of the thing you
      * are looking at.
      *
+     * Once those layers are off, Back is the PREVIOUS PAGE, the way it is in
+     * every browser. It used to jump straight to the home page from anywhere,
+     * on the argument that a site pushing a history entry per click makes
+     * stepping back a slow walk sideways - but that trades a slow way home for
+     * no way back at all, and the home page is one button away regardless. So:
+     * one step back while the window has anywhere to step to, home when it does
+     * not, and only then nothing.
+     *
      * @return false only when there is genuinely nothing left to leave.
      */
     public boolean goBack() {
@@ -543,10 +570,18 @@ public class VrShell {
             return true;
         }
 
-        // Anything else means: go to the home page. Not one entry back in the
-        // page's own history - on a site that pushes a history entry per click
-        // (YouTube does) that walks sideways forever and never arrives here,
-        // which is exactly what "back still does not go home" was.
+        // One entry back inside the window in front. canGoBackNow is a cached
+        // answer refreshed on every arrival, because WebView.canGoBack may only
+        // be asked on the UI thread and this runs on the GL one.
+        if (f != null && f.source instanceof WebPanelSource) {
+            WebPanelSource w = (WebPanelSource) f.source;
+            if (w.canGoBackNow()) {
+                w.goBack();
+                return true;
+            }
+        }
+
+        // Nowhere back to go: the home page, and then nothing.
         if (f != null && onHomePage(f)) return false;      // already there
         post(this::openHome);
         return true;
@@ -1638,7 +1673,10 @@ public class VrShell {
      */
     private volatile boolean camViewOn = false;
     private volatile ObjModel overlayModel;
-    /** A .glb brings geometry, colours and textures in one file. */
+    /**
+     * A .glb or an .fbx: both bring geometry, colours and textures in one file,
+     * and both end up in the same drawable form, so one field holds either.
+     */
     private volatile GlbModel overlayGlb;
     private volatile String overlayName = "";
     private int overlayIdx = 0;
@@ -1780,17 +1818,19 @@ public class VrShell {
     }
 
     /**
-     * Reading a model is file work, so it happens off the GL thread. A .glb goes
-     * through the glTF reader (geometry, colours and textures in one file); an
-     * .obj through the plain one.
+     * Reading a model is file work, so it happens off the GL thread. The format
+     * is picked by extension: a .glb through the glTF reader, an .fbx through
+     * the FBX one - both of those carry colours and textures - and an .obj
+     * through the plain one.
      */
     private void loadOverlayModel(final Overlays.Item it) {
         releaseOverlayGlb();
         overlayModel = null;
         final String uri = it.uri;
         final String name = it.name;
-        final boolean glb = name.toLowerCase(java.util.Locale.US).endsWith(".glb")
-                || name.toLowerCase(java.util.Locale.US).endsWith(".gltf");
+        final String lower = name.toLowerCase(java.util.Locale.US);
+        final boolean glb = lower.endsWith(".glb") || lower.endsWith(".gltf");
+        final boolean fbx = lower.endsWith(".fbx");
         new Thread(() -> {
             ObjModel m = null;
             GlbModel gm = null;
@@ -1802,6 +1842,7 @@ public class VrShell {
                 } else {
                     try {
                         if (glb) gm = GlbModel.parse(in);
+                        else if (fbx) gm = FbxModel.parse(in);
                         else m = ObjModel.parse(in);
                     } finally {
                         in.close();
@@ -1809,7 +1850,10 @@ public class VrShell {
                     if (glb && gm == null) {
                         err = "kh\u00f4ng \u0111\u1ecdc \u0111\u01b0\u1ee3c glb "
                                 + "(c\u00f3 th\u1ec3 d\u00f9ng Draco ho\u1eb7c t\u1ec7p r\u1eddi)";
-                    } else if (!glb && m == null) {
+                    } else if (fbx && gm == null) {
+                        err = "kh\u00f4ng \u0111\u1ecdc \u0111\u01b0\u1ee3c fbx "
+                                + "(kh\u00f4ng t\u00ecm th\u1ea5y l\u01b0\u1edbi n\u00e0o)";
+                    } else if (!glb && !fbx && m == null) {
                         err = "kh\u00f4ng c\u00f3 m\u1eb7t n\u00e0o trong t\u1ec7p";
                     }
                 }
@@ -1824,7 +1868,8 @@ public class VrShell {
                 overlayGlb = doneGlb;
                 if (doneGlb != null) {
                     toast = name + " - " + doneGlb.triangleCount() + " m\u1eb7t"
-                            + (doneGlb.hasTexture() ? ", c\u00f3 texture" : ", kh\u00f4ng texture");
+                            + (doneGlb.hasTexture() ? ", c\u00f3 texture" : ", kh\u00f4ng texture")
+                            + (doneGlb.truncated() ? " (\u0111\u00e3 c\u1eaft b\u1edbt)" : "");
                 } else if (doneObj != null) {
                     toast = name + " - " + doneObj.triangleCount() + " m\u1eb7t"
                             + (doneObj.truncated() ? " (\u0111\u00e3 c\u1eaft b\u1edbt)" : "");
@@ -2124,8 +2169,16 @@ public class VrShell {
         // is. That is how "hide every button" and the tab that brings them back
         // stay reachable - the state where nothing else is on screen is exactly
         // the state where you cannot afford a control you cannot work.
+        //
+        // The permission belongs to that ONE element, so the gaze has to be
+        // inside the box the page reported it in. The flag is a single slot per
+        // panel, filled by an answer that arrives a query late; without the box
+        // test it leaks onto whatever the gaze moved to next, so a neighbour of
+        // the hide-every-button tab became stare-pressable in tap mode.
+        float[] rect = hoverRectOf(hit);
         boolean alwaysDwell = hit.uiPanel && hit.source instanceof WebPanelSource
-                && ((WebPanelSource) hit.source).hoverAlwaysDwell();
+                && ((WebPanelSource) hit.source).hoverAlwaysDwell()
+                && inside(rect, hu, hv);
         // There is no separate "allow dwell" switch any more. selectMode already
         // says whether a stare is a press, and the second gate could only ever
         // subtract: GAZE mode with dwell turned off was a state in which NOTHING
@@ -2163,16 +2216,22 @@ public class VrShell {
         // tremor - a couple of pixels - threw the timer back to zero while the
         // gaze had never left the button. Now it only restarts when the gaze
         // actually leaves that element, or lands on a different one.
-        float[] rect = hoverRectOf(hit);
+        //
+        // A box that does NOT contain the gaze is not evidence that the gaze
+        // moved: it is one query old and belongs to the button the gaze came
+        // from. Treating it as evidence reset the countdown on every frame for
+        // as long as the stale answer stood, and a countdown that restarts every
+        // frame is a ring that never fills - "some buttons cannot be pressed by
+        // looking at them". So the box only ever CONFIRMS; when it disagrees,
+        // the question falls back to how far the gaze has actually moved.
         boolean same;
         if (dwellPanel != hit) {
             same = false;
         } else if (dwellRect != null) {
             same = inside(dwellRect, hu, hv);
-        } else if (rect != null) {
-            same = inside(rect, hu, hv);
         } else {
-            same = Math.abs(hu - dwellU) < 0.06f && Math.abs(hv - dwellV) < 0.08f;
+            same = inside(rect, hu, hv)
+                    || (Math.abs(hu - dwellU) < 0.06f && Math.abs(hv - dwellV) < 0.08f);
         }
 
         if (!same) {
@@ -2227,8 +2286,17 @@ public class VrShell {
         dwellPanel = null;
         dwellMs = 0f;
         dwellProgress = 0f;
-        blockPanel = null;
-        blockRect = null;
+        // A tap ARMS the same "not this button again until you look away" guard
+        // a stare does. It used to clear it, which had a nasty shape: tapping
+        // the select-mode button switched to stare mode, the gaze was still on
+        // that very button because you had just aimed at it, and the cooldown
+        // expired while it sat there - so the button pressed itself and switched
+        // straight back. Any button pressed by tap and then looked at did it.
+        blockPanel = p;
+        blockU = lastHitU;
+        blockV = lastHitV;
+        float[] r = hoverRectOf(p);
+        blockRect = inside(r, lastHitU, lastHitV) ? r : null;
         p.source.onGaze(lastHitU, lastHitV, ContentSource.GAZE_CLICK);
     }
 
@@ -2383,6 +2451,21 @@ public class VrShell {
             ((WebPanelSource) hit.source).scrollPage(0.5f, 0.5f, f);
         }
         return true;
+    }
+
+    /**
+     * Whether a page is allowed to open a second window by itself. On means
+     * blocked; see {@link Prefs#blockPopups()} for why that is the default.
+     */
+    public boolean blockPopups() { return prefs.blockPopups(); }
+
+    public String toggleBlockPopups() {
+        boolean on = !prefs.blockPopups();
+        prefs.setB("blockPopups", on);
+        toast = on
+                ? "Ch\u1eb7n trang t\u1ef1 m\u1edf tab m\u1edbi"
+                : "Cho ph\u00e9p trang t\u1ef1 m\u1edf tab m\u1edbi";
+        return toast;
     }
 
     /** Switches between tap-to-press and stare-to-press, and says which won. */

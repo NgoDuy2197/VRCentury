@@ -29,6 +29,8 @@
         Địa chỉ mở ngay trong màn hình này. Muốn thêm màn hình thì bấm "Tab mới";
         danh sách tab nằm trên trần, ngửa mặt lên là thấy.
       </div>
+      <!-- Bật (mặc định) = trang web KHÔNG được tự mở thêm màn hình. -->
+      <div id="webOpts" style="margin-top:6px"></div>
     </div>
 
     <div class="card">
@@ -40,7 +42,7 @@
       <!-- The clear button sits with the heading, not below a list that may be
            long enough to push it off the panel. -->
       <div class="row">
-        <h2 class="grow" style="margin:0">Đã gõ trước đó</h2>
+        <h2 class="grow" style="margin:0">Trang đã xem</h2>
         <button id="clearHist" class="small danger">🗑 Xoá lịch sử</button>
       </div>
       <div class="cols4" id="history"></div>
@@ -167,6 +169,14 @@
   $('#go').addEventListener('click', function () { openUrl($('#url').value, false); });
   $('#goNew').addEventListener('click', function () { openUrl($('#url').value, true); });
 
+  /* A tab in here is a screen hanging in the room, so a site that opens three
+     of them has rearranged the room. On by default; "Tab mới" above is how a
+     link that deserves its own screen gets one. */
+  VRX.makeToggle($('#webOpts'), 'blockPopups', 'Chặn trang tự mở tab mới');
+  $('#webOpts').appendChild(el('div', 'hint',
+    'Khi bật, mọi popup và link "mở tab mới" của trang web đều bị chặn - kể cả '
+    + 'link bấm thẳng. Tắt nếu một trang cần mở cửa sổ riêng (đăng nhập, thanh toán).'));
+
   var QUICK = [
     // The mobile host, asked for as a phone: m.youtube.com with a desktop user
     // agent just redirects to www.
@@ -193,26 +203,16 @@
     VRX.iconButton(quick, '◳', 'Trò chơi quả bóng', function () { call('startBallGame'); });
   })();
 
-  /* Addresses typed before, as one-tap buttons. */
+  /* Every page visited, newest first, as one-tap buttons. Not just what was
+     typed: the pages read after that are the ones worth coming back to. */
   function renderHistory() {
     var box = $('#history');
     box.innerHTML = '';
-    var raw = String(call('history') || '').split('\n');
-    var n = 0;
-    raw.forEach(function (u) {
-      var url = u.trim();
-      if (!url || n >= 12) return;     // three rows of four, in small type
-      n++;
-      // Small type and two lines: more of the recent history fits, and a long
-      // address is shortened in the middle rather than losing its ending.
-      var bare = url.replace(/^https?:\/\//, '').replace(/^www\./, '');
-      var name = bare.length > 42 ? (bare.slice(0, 24) + '…' + bare.slice(-14)) : bare;
-      var b = el('button', 'hist', name);
-      b.title = url;
-      b.addEventListener('click', function () { call('open', url); });
-      box.appendChild(b);
+    var list = VRX.historyList(12);   // three rows of four, in small type
+    list.forEach(function (e) {
+      VRX.historyButton(box, e, function (url) { call('open', url); });
     });
-    if (!n) box.appendChild(el('span', 'hint', 'Chưa gõ địa chỉ nào.'));
+    if (!list.length) box.appendChild(el('span', 'hint', 'Chưa mở trang nào.'));
   }
   $('#clearHist').addEventListener('click', function () { call('clearHistory'); renderHistory(); });
   renderHistory();

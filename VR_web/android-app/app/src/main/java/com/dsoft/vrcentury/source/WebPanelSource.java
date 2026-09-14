@@ -35,6 +35,15 @@ public class WebPanelSource extends SurfaceSource {
         /** target=_blank / window.open -> the shell may spawn another panel. */
         void onNewWindowRequested(String url);
         void onTitleChanged(WebPanelSource src, String title);
+
+        /**
+         * The window has arrived somewhere: a load finished, or the page pushed
+         * a history entry of its own. Fires for every page the panel reaches,
+         * not only for addresses the user typed, which is what makes a history
+         * a history. The title may still be empty at this point - it arrives on
+         * its own callback and often lands a moment later.
+         */
+        default void onPageLoaded(WebPanelSource src, String url, String title) { }
     }
 
     private final Context ctx;
@@ -267,6 +276,17 @@ public class WebPanelSource extends SurfaceSource {
     public String url() { return currentUrl; }
     public String title() { return currentTitle; }
 
+    /**
+     * Whether this window has somewhere to go back TO.
+     *
+     * WebView.canGoBack() may only be asked on the UI thread, and Back is
+     * decided on the GL thread - so the answer is kept here, refreshed on every
+     * arrival. See doUpdateVisitedHistory.
+     */
+    private volatile boolean canGoBack = false;
+
+    public boolean canGoBackNow() { return canGoBack; }
+
     /** WebView that reports its own repaints so we only re-draw the texture when needed. */
     private class TrackedWebView extends WebView {
         TrackedWebView(Context c) { super(c); }
@@ -319,9 +339,26 @@ public class WebPanelSource extends SurfaceSource {
             }
             @Override public void onPageFinished(WebView v, String u) {
                 currentUrl = u == null ? "" : u;
+                canGoBack = v.canGoBack();
                 dirty = true;
                 injectScroller();
                 applyPageZoom();             // a new page starts at the same zoom
+                if (listener != null) listener.onPageLoaded(WebPanelSource.this, currentUrl, currentTitle);
+            }
+
+            /**
+             * Every arrival, including the ones onPageFinished never sees: a
+             * single-page app that pushes a history entry per click loads no
+             * new document, so this is the only callback that fires. It is also
+             * where canGoBack is refreshed, because a pushState is exactly the
+             * kind of step Back has to be able to undo.
+             */
+            @Override public void doUpdateVisitedHistory(WebView v, String u, boolean isReload) {
+                currentUrl = u == null ? "" : u;
+                canGoBack = v.canGoBack();
+                if (!isReload && listener != null) {
+                    listener.onPageLoaded(WebPanelSource.this, currentUrl, currentTitle);
+                }
             }
 
             /**
@@ -349,7 +386,12 @@ public class WebPanelSource extends SurfaceSource {
         web.setWebChromeClient(new WebChromeClient() {
             @Override public void onReceivedTitle(WebView v, String t) {
                 currentTitle = t == null ? "" : t;
-                if (listener != null) listener.onTitleChanged(WebPanelSource.this, currentTitle);
+                if (listener != null) {
+                    listener.onTitleChanged(WebPanelSource.this, currentTitle);
+                    // The name of a page the history has already recorded by
+                    // address. Sent again so the entry can be given its title.
+                    listener.onPageLoaded(WebPanelSource.this, currentUrl, currentTitle);
+                }
             }
             @Override public void onProgressChanged(WebView v, int p) { dirty = true; }
 
@@ -382,6 +424,16 @@ public class WebPanelSource extends SurfaceSource {
                 dirty = true;
             }
 
+            /**
+             * A page asking for a second window: target="_blank", window.open,
+             * or a popup script. The URL is not in the callback, so it is
+             * fished out by handing the request a throwaway WebView and reading
+             * the address it tries to load.
+             *
+             * Whether anything is opened is the shell's call, not this class's -
+             * it owns the "block new tabs" switch and the panel it would have to
+             * create. See VrShell.openWindow.
+             */
             @Override
             public boolean onCreateWindow(WebView v, boolean isDialog, boolean isUserGesture, Message resultMsg) {
                 // Grab the target URL by handing the popup a throwaway WebView.

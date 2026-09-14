@@ -386,6 +386,57 @@ var VRX = (function () {
         function () { call('toggleFlag', key); });
   }
 
+  /* ---- browsing history --------------------------------------------------
+     One line per page, "url \t title". The title half is optional: a page is
+     recorded the moment the window arrives at it and names itself a callback
+     later, and entries left over from when only TYPED addresses were kept have
+     no tab at all. Both readers of the history parse it through here so they
+     cannot disagree about the format. */
+
+  /** An address with the part nobody reads taken off the front. */
+  function bareUrl(url) {
+    return String(url || '').replace(/^https?:\/\//, '').replace(/^www\./, '');
+  }
+
+  /** Shortened in the MIDDLE: the end of an address is the part that identifies it. */
+  function shortMid(s, max) {
+    s = String(s || '');
+    if (s.length <= max) return s;
+    return s.slice(0, Math.max(6, max - 13)) + '…' + s.slice(-12);
+  }
+
+  function historyList(limit) {
+    var out = [];
+    String(call('history') || '').split('\n').forEach(function (line) {
+      var s = line.trim();
+      if (!s || (limit && out.length >= limit)) return;
+      var i = s.indexOf('\t');
+      var url = (i < 0 ? s : s.slice(0, i)).trim();
+      if (!url) return;
+      var title = i < 0 ? '' : s.slice(i + 1).trim();
+      out.push({url: url, title: title, addr: bareUrl(url)});
+    });
+    return out;
+  }
+
+  /**
+   * One history entry as a button: its title over its address, or just the
+   * address for a page that never told us its name.
+   */
+  function historyButton(parent, entry, onPick) {
+    var b = el('button', 'hist');
+    if (entry.title) {
+      b.appendChild(el('span', 'ht', shortMid(entry.title, 40)));
+      b.appendChild(el('span', 'hu', shortMid(entry.addr, 38)));
+    } else {
+      b.appendChild(el('span', 'ht', shortMid(entry.addr, 42)));
+    }
+    b.title = entry.url;
+    b.addEventListener('click', function () { onPick(entry.url); });
+    parent.appendChild(b);
+    return b;
+  }
+
   /* ---- theme -------------------------------------------------------------
      The palette lives in Java so the buttons and the VR space around them can
      never drift apart; here we just paint it onto the CSS variables. */
@@ -453,6 +504,8 @@ var VRX = (function () {
     call: call, $: $, $$: $$, el: el,
     fit: fit, refit: refit, vw: vw, vh: vh,
     themes: themes, applyTheme: applyTheme, setTheme: setTheme,
+    historyList: historyList, historyButton: historyButton,
+    bareUrl: bareUrl, shortMid: shortMid,
     buildKeyboard: buildKeyboard,
     bindInputs: bindInputs,
     openKeyboard: openKeyboard,

@@ -60,11 +60,25 @@
   var nav = $('#nav');
   ico(nav, '⌂', 'Trang chủ', function () { call('home'); }, 'primary');
   ico(nav, '＋', 'Tab mới', function () { call('newTab', call('serverBase') + '/'); }, 'primary');
-  /* Quay lai = mot buoc ra khoi thu dang xem, va diem den luon la trang chu.
-     Lich su cua chinh trang web nam o nut ke ben. */
+  /* Quay lai = mot buoc ra khoi thu dang xem: thoat game, dung chieu anh, tat
+     anh 360, dong cua so - roi den TRANG TRUOC, va chi ve trang chu khi khong
+     con trang nao de lui. Nut ke ben la lui trong trang, khong thoat gi ca. */
   ico(nav, '←', 'Quay lại', function () { call('back'); });
-  ico(nav, '↩', 'Trang trước', function () { call('pageBack'); });
+  ico(nav, '↩', 'Lùi trong trang', function () { call('pageBack'); });
   ico(nav, '⟳', 'Tải lại', function () { call('reload'); });
+
+  /* Whether a site may open its own screens. On means blocked, which is the
+     default: the ones nobody asked for are the ones that open by themselves. */
+  var popupBtn = ico(nav, '⊘', '', function () {
+    call('toggleBlockPopups');
+    paintPopups();
+  });
+  function paintPopups() {
+    var blocked = call('blockPopups') !== false;
+    VRX.setLabel(popupBtn, blocked ? 'Chặn tab tự mở: BẬT' : 'Chặn tab tự mở: TẮT');
+    popupBtn.className = blocked ? 'stack on' : 'stack';
+  }
+  paintPopups();
 
   /* Page zoom - the content of the page, not the size of the panel. Those are
      different questions and used to share one pair of buttons. */
@@ -282,7 +296,7 @@
   setInterval(function () {
     paintZoom();
     paintPage();
-    paintMove();
+    paintPopups();
     var s = call('status');
     var pc = call('pcStatus');
     var zoom = call('getSetting', 'panelSpan');
