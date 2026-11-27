@@ -672,9 +672,12 @@ def encoder_args(encoder, fps, mbps):
     """
     Encoder options, every one of them chosen for latency first.
 
-    The rate-control buffer is an eighth of a second, not a quarter: the largest
-    frame the encoder may emit is what has to cross the link in one burst, and
-    that burst is latency.
+    The rate-control buffer is three frames' worth of bits. The largest frame
+    the encoder may emit - in practice every keyframe - has to cross the link in
+    one burst, and on a slow link that burst is a stall: at 25 Mbps the old
+    1/8 s buffer allowed a 390 KB keyframe, 325 datagrams, which a 2.4 GHz
+    phone link carrying ~39 Mbps needs 80 ms to deliver while every later frame
+    waits behind it. Three frames is 156 KB.
 
     libx264: -tune zerolatency already means sliced threads, and that must be
     left alone. The old command line added sliced-threads=0, which silently
@@ -685,8 +688,12 @@ def encoder_args(encoder, fps, mbps):
     whole access units instead of loose NAL units.
     """
     rate = ["-b:v", "%dM" % mbps, "-maxrate", "%dM" % mbps,
-            "-bufsize", "%dk" % max(500, mbps * 1000 // 8)]
-    gop = fps * 2
+            "-bufsize", "%dk" % max(300, mbps * 1000 * 3 // fps)]
+    # A keyframe every second. When a frame is lost for good the picture can
+    # only resume at the next keyframe, so this interval is the longest freeze
+    # there can be - and with keyframes capped at three frames' worth of bits
+    # one per second costs about 5% of the bitrate.
+    gop = fps
 
     if encoder == "libx264":
         args = ["-c:v", "libx264",
@@ -754,6 +761,16 @@ def build_ffmpeg_cmd(ffmpeg, region, out_w, out_h, fps, mbps, show_cursor,
             chain.append("scale=%d:%d:flags=bilinear" % (out_w, out_h))
         chain.append("format=nv12" if encoder != "libx264" else "format=yuv420p")
         cmd += ["-thread_queue_size", "1", "-f", "lavfi", "-i", ",".join(chain)]
+    elif capture == "pattern":
+        # Diagnostic source: a full-motion, hard-to-compress picture generated
+        # in real time. Every frame is as large as the bitrate allows, which is
+        # what playing a video full screen does to the stream - without needing
+        # anything on the real desktop.
+        # No initial burst: -re otherwise releases the first half second of
+        # frames at once, which a real capture never does.
+        cmd += ["-re", "-readrate_initial_burst", "0", "-f", "lavfi", "-i",
+                "testsrc2=s=%dx%d:r=%d,noise=alls=24:allf=t,format=%s"
+                % (out_w, out_h, fps, "nv12" if encoder != "libx264" else "yuv420p")]
     elif capture == "gdigrab":
         cmd += ["-f", "gdigrab", "-framerate", str(fps),
                 "-draw_mouse", "1" if show_cursor else "0",
@@ -904,6 +921,16 @@ class UdpVideo:
     RING = 4096               # datagrams kept for retransmission (~1.5 s at 25 Mbps)
     BURST = 64                # datagrams between breaths when a frame is large
 
+    # Re-sending is rationed, because un-rationed it is how the stream kills
+    # its own link. Measured on a phone on 2.4 GHz at 25 Mbps: the phone asked
+    # for each missing datagram every 8 ms, the answer needed 20-40 ms to
+    # arrive, so every loss was answered several times over; the copies filled
+    # the link, more was lost, more was asked for - 4400 re-sent datagrams a
+    # second on top of 2640 new ones, on a link that carries about 4000.
+    RESEND_GAP = 0.015        # the same datagram at most once per 15 ms
+    RESEND_SHARE = 0.25       # and all re-sends together at most 25% of the stream
+    RESEND_BURST = 300.0      # ...with room to repair one whole keyframe at once
+
     def __init__(self, local_ip, peer_ip, peer_port):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         try:
@@ -921,9 +948,12 @@ class UdpVideo:
         self.frame = 0
         self.ring = {}
         self.order = collections.deque()
+        self.resent_at = {}
+        self.budget = self.RESEND_BURST
         self.lock = threading.Lock()
         self.sent = 0
         self.resent = 0
+        self.refused = 0
         self.errors = 0
 
     def send_frame(self, au, key):
@@ -945,7 +975,10 @@ class UdpVideo:
                 ring[s] = p
                 order.append(s)
             while len(order) > self.RING:
-                ring.pop(order.popleft(), None)
+                old = order.popleft()
+                ring.pop(old, None)
+                self.resent_at.pop(old, None)
+            self.budget = min(self.RESEND_BURST, self.budget + count * self.RESEND_SHARE)
         self.seq = (seq + count) & 0xFFFFFFFF
         self.frame = (self.frame + 1) & 0xFFFFFFFF
 
@@ -962,11 +995,24 @@ class UdpVideo:
         self.sent += count
 
     def resend(self, seqs):
+        now = time.monotonic()
+        packets = []
         with self.lock:
-            packets = [self.ring.get(int(s) & 0xFFFFFFFF) for s in seqs[:512]]
+            for s in seqs[:512]:
+                try:
+                    s = int(s) & 0xFFFFFFFF
+                except (TypeError, ValueError):
+                    continue
+                p = self.ring.get(s)
+                if p is None:
+                    continue
+                if self.budget < 1.0 or now - self.resent_at.get(s, 0.0) < self.RESEND_GAP:
+                    self.refused += 1
+                    continue
+                self.budget -= 1.0
+                self.resent_at[s] = now
+                packets.append(p)
         for p in packets:
-            if p is None:
-                continue
             try:
                 self.sock.send(p)
                 self.resent += 1
@@ -1163,8 +1209,11 @@ class Session:
             if udp and now - last_report >= 10.0:
                 last_report = now
                 if (udp.sent, udp.resent) != shown:
-                    self.log("udp: %d datagrams sent, %d re-sent on request%s"
-                             % (udp.sent, udp.resent,
+                    ds, dr = udp.sent - shown[0], udp.resent - shown[1]
+                    self.log("udp: last 10 s %d datagrams, %d re-sent (%.1f%%) | total %d, "
+                             "%d re-sent, %d requests refused%s"
+                             % (ds, dr, 100.0 * dr / max(1, ds), udp.sent, udp.resent,
+                                udp.refused,
                                 ", %d send errors" % udp.errors if udp.errors else ""))
                     shown = (udp.sent, udp.resent)
 
@@ -1273,8 +1322,8 @@ class Session:
             except Exception:
                 pass
         if self.udp:
-            self.log("udp: %d datagrams sent, %d re-sent on request"
-                     % (self.udp.sent, self.udp.resent))
+            self.log("udp: %d datagrams sent, %d re-sent on request, %d requests refused"
+                     % (self.udp.sent, self.udp.resent, self.udp.refused))
             self.udp.close()
         try:
             self.conn.close()
@@ -1439,7 +1488,8 @@ def main():
     ap.add_argument("--encoder", default="x264",
                     help="video encoder: x264 (default, safest) | auto | nvenc | qsv | amf")
     ap.add_argument("--capture", default="auto",
-                    help="screen capture: auto (default) | ddagrab | gdigrab")
+                    help="screen capture: auto (default) | ddagrab | gdigrab | "
+                         "pattern (moving test picture, for link testing)")
     ap.add_argument("--no-udp", action="store_true",
                     help="send video on the TCP socket even when the phone offers UDP")
     ap.add_argument("--no-input", action="store_true", help="stream only, ignore remote input")

@@ -3,6 +3,7 @@ package com.dsoft.vrcentury.source;
 import android.content.Context;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
+import android.net.wifi.WifiInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.util.Log;
@@ -13,7 +14,11 @@ import com.dsoft.vrcentury.net.UdpVideoReceiver;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
 import java.nio.ByteBuffer;
+import java.util.ArrayDeque;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Receives the desktop screen as H.264 and decodes it straight into the panel
@@ -43,6 +48,35 @@ public class StreamSource extends SurfaceSource {
     /** No datagram this long after the handshake means UDP is not getting through. */
     private static final long UDP_GRACE_MS = 4000;
 
+    /**
+     * Complete frames waiting for the decoder. Longer than one keyframe
+     * interval on purpose, so that before it can ever fill up a keyframe has
+     * come in and {@link #JUMP_BACKLOG} has had its chance.
+     */
+    private static final int DECODE_QUEUE = 90;
+
+    /**
+     * With this many frames already waiting when a keyframe arrives, the
+     * backlog is thrown away and decoding continues from that keyframe.
+     *
+     * A keyframe needs nothing before it, so this is the one place a backlog
+     * can be dropped without breaking the picture - a skip forward to "now"
+     * instead of a freeze. It is what brings the stream back to live after the
+     * decoder's own start-up (about 420 ms on a Snapdragon 665, during which
+     * frames keep arriving) and after any stall on the link.
+     */
+    private static final int JUMP_BACKLOG = 12;
+
+    /** Share of the datagrams lost, over 2 s, that counts as "the link cannot carry this". */
+    private static final int BAD_LOSS_PERCENT = 8;
+    private static final int MIN_AUTO_MBPS = 6;
+
+    /** One complete access unit on its way to the decoder. */
+    private static final class Au {
+        byte[] data = new byte[0];
+        int len;
+    }
+
     public interface StatusListener {
         void onStatus(String status);
     }
@@ -62,7 +96,7 @@ public class StreamSource extends SurfaceSource {
     private StatusListener statusListener;
 
     private byte[] sps, pps;
-    private boolean needKey = false;
+    private volatile boolean needKey = false;
     private volatile boolean retryNow = false;
     private volatile boolean gazeControl = true;
     private long ptsUs = 0;
@@ -75,6 +109,24 @@ public class StreamSource extends SurfaceSource {
     private volatile String transport = "";
     private volatile int droppedFrames = 0;
     private volatile WifiManager.WifiLock wifiLock;
+
+    private final ArrayBlockingQueue<Au> decodeQueue = new ArrayBlockingQueue<>(DECODE_QUEUE);
+    private final ArrayDeque<Au> auPool = new ArrayDeque<>();
+    private Thread decodeThread;
+    private volatile boolean decoding = false;
+    /** A decoder instance created ahead of the first frame; see startDecodeThread. */
+    private MediaCodec spareCodec;
+    private volatile int rendered = 0;
+
+    /** Bitrate of the running session, after the link cap and any step-down. */
+    private volatile int sessionMbps = 0;
+    /** Non-zero once the link proved unable to carry the bitrate asked for. */
+    private volatile int autoMbps = 0;
+    private volatile boolean steppingDown = false;
+    private int badWindows = 0;
+    private int tickCount = 0;
+    private long lastP, lastL, lastR, lastFo, lastSk, lastLate, lastRe;
+    private int lastRendered;
 
     public StreamSource(Context ctx, String host, int port, int w, int h, int fps, int mbps,
                         boolean allowInput) {
@@ -169,19 +221,24 @@ public class StreamSource extends SurfaceSource {
                             udpPort = 0;
                         }
                     }
-                    link.connect(host, port, width, height, fps, mbps, allowInput, udpPort);
+                    steppingDown = false;
+                    sessionMbps = pickMbps();
+                    link.connect(host, port, width, height, fps, sessionMbps, allowInput, udpPort);
                     connectedAt = System.currentTimeMillis();
                     needKey = false;
                     droppedFrames = 0;
+                    rendered = 0;
+                    resetStatWindow();
 
                     String road = roadName(link.route());
                     if (rx != null && link.videoUdp()) {
-                        transport = road + "UDP";
+                        transport = road + "UDP " + sessionMbps + " Mbps";
                         udp = rx;
+                        startDecodeThread();
                         rx.start(link.udpSid(), udpSink);
                     } else {
                         if (rx != null) { rx.close(); rx = null; }
-                        transport = road + "TCP";
+                        transport = road + "TCP " + sessionMbps + " Mbps";
                     }
 
                     PcLink.AudioInfo ai = link.audioInfo();
@@ -193,22 +250,16 @@ public class StreamSource extends SurfaceSource {
                         setStatus("da ket noi (" + transport + "), chi co hinh (" + ai.note + ")");
                     }
                     readStream(link.stream());
-                    if (running) {
-                        setStatus(udpBroken && rx != null
-                                ? "UDP khong toi duoc dien thoai - chuyen sang TCP"
-                                : "mat ket noi, dang thu lai...");
-                    }
+                    if (running) setStatus(endReason(rx, "mat ket noi, dang thu lai..."));
                 } catch (IOException e) {
-                    if (running) {
-                        // Closing the link is how the UDP watchdog ends the
-                        // attempt, so that shows up here as a socket error.
-                        setStatus(udpBroken && rx != null
-                                ? "UDP khong toi duoc dien thoai - chuyen sang TCP"
-                                : "khong ket noi duoc: " + e.getMessage());
-                    }
+                    // Closing the link is how the UDP watchdog and the bitrate
+                    // step-down end an attempt, so both show up here as a
+                    // socket error.
+                    if (running) setStatus(endReason(rx, "khong ket noi duoc: " + e.getMessage()));
                 } finally {
                     udp = null;
                     if (rx != null) rx.close();
+                    stopDecodeThread();
                     stopCodec();
                     if (audio != null) { audio.release(); audio = null; }
                     link.close("stream ended");
@@ -217,12 +268,52 @@ public class StreamSource extends SurfaceSource {
                     transport = "";
                 }
                 if (!running) break;
-                // Falling back from UDP is not a failure worth waiting out.
-                if (!(udpBroken && rx != null)) waitBeforeRetry();
+                // Falling back from UDP, or coming back at a lower bitrate, is
+                // not a failure worth waiting out.
+                if (!(udpBroken && rx != null) && !steppingDown) waitBeforeRetry();
             }
         } finally {
             releaseWifi();
         }
+    }
+
+    private String endReason(UdpVideoReceiver rx, String otherwise) {
+        if (steppingDown) {
+            return "duong truyen khong tai noi " + sessionMbps + " Mbps - giam con "
+                    + autoMbps + " Mbps";
+        }
+        if (udpBroken && rx != null) return "UDP khong toi duoc dien thoai - chuyen sang TCP";
+        return otherwise;
+    }
+
+    /**
+     * The bitrate to ask for: what the user set, unless the Wi-Fi link plainly
+     * cannot carry it. A third of the negotiated link rate is the ceiling -
+     * measured on an 802.11n phone at 65 Mbps link rate, the air carried about
+     * 39 Mbps of datagrams in total, and the stream needs room beside itself
+     * for the sound and for re-sent packets. Not applied on the cable.
+     */
+    private int pickMbps() {
+        int want = autoMbps > 0 ? autoMbps : mbps;
+        if (appCtx == null) return want;
+        try {
+            if (!"wifi".equals(PcLink.routeKind(InetAddress.getByName(host)))) return want;
+            WifiManager wm = (WifiManager) appCtx.getSystemService(Context.WIFI_SERVICE);
+            WifiInfo wi = wm == null ? null : wm.getConnectionInfo();
+            if (wi == null) return want;
+            int speed = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? wi.getRxLinkSpeedMbps() : wi.getLinkSpeed();
+            if (speed <= 0) return want;
+            int cap = Math.max(4, speed / 3);
+            if (cap < want) {
+                Log.i(TAG, "Wi-Fi link is " + speed + " Mbps: asking for " + cap
+                        + " Mbps instead of " + want);
+                return cap;
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "link speed: " + e);
+        }
+        return want;
     }
 
     private static String roadName(String route) {
@@ -245,6 +336,7 @@ public class StreamSource extends SurfaceSource {
     public void retryNow() {
         retryNow = true;
         udpBroken = false;              // a manual retry gets the fast path another chance
+        autoMbps = 0;                   // ...and the full bitrate
         link.close("retry requested");
     }
 
@@ -252,7 +344,26 @@ public class StreamSource extends SurfaceSource {
 
     private final UdpVideoReceiver.Sink udpSink = new UdpVideoReceiver.Sink() {
         @Override public void onFrame(byte[] data, int len, boolean keyframe) {
-            if (running) onAccessUnit(data, 0, len);
+            // Copied and queued, never decoded here: this thread also answers
+            // for lost datagrams, and a decoder that takes 20 ms to accept a
+            // buffer would make every such answer 20 ms late.
+            if (!running) return;
+            if (keyframe && decodeQueue.size() >= JUMP_BACKLOG) {
+                droppedFrames += decodeQueue.size();
+                clearDecodeQueue();
+            }
+            Au au = obtainAu(len);
+            System.arraycopy(data, 0, au.data, 0, len);
+            au.len = len;
+            if (!decodeQueue.offer(au)) {
+                // The decoder is not keeping up. Frames build on each other,
+                // so the backlog cannot be thinned out - it goes, and the
+                // picture resumes at the next keyframe instead of running late.
+                droppedFrames += decodeQueue.size() + 1;
+                clearDecodeQueue();
+                recycleAu(au);
+                needKey = true;
+            }
         }
 
         @Override public void onNack(long[] seqs, int count) {
@@ -270,9 +381,124 @@ public class StreamSource extends SurfaceSource {
                 // machines drops UDP. Say so and take the road that works.
                 udpBroken = true;
                 link.close("no UDP video arrived");
+                return;
             }
+            if (u != null && (++tickCount & 3) == 0) statWindow(u);
         }
     };
+
+    private void resetStatWindow() {
+        lastP = lastL = lastR = lastFo = lastSk = lastLate = lastRe = 0;
+        lastRendered = 0;
+        badWindows = 0;
+        tickCount = 0;
+    }
+
+    /**
+     * Every 2 s: one log line saying how the link is doing, and the decision
+     * whether it can carry this bitrate at all. Sustained loss, or frames
+     * being given up on window after window, means it cannot; asking for lost
+     * datagrams again only adds to a link that is already full, so the cure is
+     * a smaller stream - reconnect at two thirds.
+     *
+     * "Loss" here is datagrams that had to be asked for. The ones that merely
+     * arrive a few milliseconds out of order are counted apart ("den tre"):
+     * on Wi-Fi that is one in ten at any bitrate and says nothing about
+     * whether the link is full.
+     */
+    private void statWindow(UdpVideoReceiver u) {
+        long p = u.packets(), l = u.lost(), r = u.recovered();
+        long fo = u.framesOut(), sk = u.framesSkipped(), late = u.framesLate();
+        long re = u.reordered();
+        int rend = rendered;
+        long dp = p - lastP, dl = l - lastL, dsk = sk - lastSk;
+        int lossPct = (int) (dl * 100 / Math.max(1, dp + dl));
+        Log.i(TAG, "stat 2s: " + dp + " goi, den tre " + (re - lastRe) + ", mat " + dl
+                + " (" + lossPct + "%), lay lai " + (r - lastR)
+                + " | khung nhan " + (fo - lastFo) + ", cham>30ms " + (late - lastLate)
+                + ", bo " + dsk + ", cho lau nhat " + u.takeWorstWaitMs() + " ms"
+                + " | khu hoi " + u.rttMs() + " ms | hang doi giai ma " + decodeQueue.size()
+                + ", hien " + (rend - lastRendered) + " khung, decoder bo " + droppedFrames
+                + " | " + sessionMbps + " Mbps");
+        lastP = p; lastL = l; lastR = r; lastFo = fo; lastSk = sk; lastLate = late; lastRe = re;
+        lastRendered = rend;
+
+        if (dp + dl < 200) return;                          // too little traffic to judge
+        if (lossPct >= BAD_LOSS_PERCENT || dsk >= 3) badWindows++;
+        else if (badWindows > 0) badWindows--;
+        if (badWindows >= 3 && sessionMbps > MIN_AUTO_MBPS) {
+            autoMbps = Math.max(MIN_AUTO_MBPS, sessionMbps * 2 / 3);
+            steppingDown = true;
+            link.close("link cannot carry " + sessionMbps + " Mbps");
+        }
+    }
+
+    // ---- decode thread -------------------------------------------------------
+
+    private Au obtainAu(int len) {
+        Au au;
+        synchronized (auPool) { au = auPool.isEmpty() ? new Au() : auPool.pop(); }
+        if (au.data.length < len) au.data = new byte[Math.max(len, au.data.length * 2)];
+        return au;
+    }
+
+    private void recycleAu(Au au) {
+        synchronized (auPool) { if (auPool.size() < DECODE_QUEUE + 2) auPool.push(au); }
+    }
+
+    private void clearDecodeQueue() {
+        Au au;
+        while ((au = decodeQueue.poll()) != null) recycleAu(au);
+    }
+
+    private void startDecodeThread() {
+        clearDecodeQueue();
+        decoding = true;
+        decodeThread = new Thread(() -> {
+            // Creating the decoder is the slow half of starting it (about
+            // 270 ms of the 420), and it needs nothing from the stream - so it
+            // is done now, while the server is still starting its capture,
+            // rather than when the first keyframe is already waiting.
+            try {
+                spareCodec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+            } catch (Exception e) {
+                spareCodec = null;
+            }
+            while (decoding) {
+                Au au;
+                try {
+                    au = decodeQueue.poll(100, TimeUnit.MILLISECONDS);
+                } catch (InterruptedException e) {
+                    break;
+                }
+                if (au == null) continue;
+                try {
+                    if (decoding) onAccessUnit(au.data, 0, au.len);
+                } finally {
+                    recycleAu(au);
+                }
+            }
+        }, "vr-stream-decode");
+        decodeThread.setPriority(Thread.MAX_PRIORITY - 1);
+        decodeThread.start();
+    }
+
+    /** Stops the feeder and waits for it, so the decoder can be torn down safely. */
+    private void stopDecodeThread() {
+        decoding = false;
+        Thread t = decodeThread;
+        decodeThread = null;
+        if (t != null && t != Thread.currentThread()) {
+            t.interrupt();
+            try { t.join(700); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        }
+        clearDecodeQueue();
+        MediaCodec spare = spareCodec;
+        spareCodec = null;
+        if (spare != null) {
+            try { spare.release(); } catch (Exception ignored) { }
+        }
+    }
 
     // ---- TCP: sound always, video when it is not on UDP --------------------
 
@@ -370,6 +596,7 @@ public class StreamSource extends SurfaceSource {
      * slice, so the scan stops there and costs nothing on an ordinary frame.
      */
     private synchronized void onAccessUnit(byte[] d, int off, int len) {
+        if (!running) return;
         int end = off + len;
         boolean key = false;
         int pos = findStartCode(d, off, end);
@@ -400,9 +627,20 @@ public class StreamSource extends SurfaceSource {
             if (!key) return;
             needKey = false;
         }
-        if (!feed(d, off, len, key, key ? 50000 : 20000)) {
-            // The decoder would not take it. Everything after a missing
-            // picture is built on that picture, so skip ahead to a clean one.
+        // Patient on purpose. A decoder that has just started can sit on its
+        // first buffers for well over 100 ms; giving up after 60 ms threw one
+        // frame away during exactly that and cost every session a freeze until
+        // the next keyframe. Frames wait in the queue meanwhile, and the queue
+        // overflowing is what says the decoder has really fallen behind.
+        boolean fed = false;
+        for (int tries = 0; tries < 30 && running && !fed; tries++) {
+            int r = feedOnce(d, off, len, key, 20000);
+            if (r > 0) fed = true;
+            else if (r < 0) break;                          // decoder gone or buffer too small
+        }
+        if (!fed) {
+            // Everything after a missing picture is built on that picture, so
+            // skip ahead to a clean one.
             needKey = true;
             droppedFrames++;
         }
@@ -424,7 +662,7 @@ public class StreamSource extends SurfaceSource {
             return;
         }
         if (codec == null) return;                          // wait for SPS/PPS
-        feed(data, off, len, type == 5, 10000);
+        feedOnce(data, off, len, type == 5, 10000);
     }
 
     private void startCodec() {
@@ -436,7 +674,9 @@ public class StreamSource extends SurfaceSource {
             MediaCodec c = null;
             try {
                 MediaFormat fmt = buildFormat(pass == 0);
-                c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
+                c = spareCodec;
+                spareCodec = null;
+                if (c == null) c = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC);
                 c.configure(fmt, surface, null, 0);
                 c.start();
                 codec = c;
@@ -478,28 +718,32 @@ public class StreamSource extends SurfaceSource {
         return fmt;
     }
 
-    /** @return false when the decoder did not accept the buffer. */
-    private boolean feed(byte[] data, int off, int len, boolean keyframe, long timeoutUs) {
+    /**
+     * @return 1 when the decoder took the buffer, 0 when it had no input slot
+     *         free within the timeout (worth trying again), -1 when it cannot
+     *         take this buffer at all.
+     */
+    private int feedOnce(byte[] data, int off, int len, boolean keyframe, long timeoutUs) {
         MediaCodec c = codec;
-        if (c == null) return false;
+        if (c == null) return -1;
         try {
             int idx = c.dequeueInputBuffer(timeoutUs);
-            if (idx < 0) return false;
+            if (idx < 0) return 0;
             ByteBuffer bb = c.getInputBuffer(idx);
             if (bb == null || bb.capacity() < len) {
                 c.queueInputBuffer(idx, 0, 0, ptsUs, 0);   // hand the buffer back empty
-                return false;
+                return -1;
             }
             bb.clear();
             bb.put(data, off, len);
             ptsUs += frameDurUs;
             c.queueInputBuffer(idx, 0, len, ptsUs,
                     keyframe ? MediaCodec.BUFFER_FLAG_KEY_FRAME : 0);
-            return true;
+            return 1;
         } catch (IllegalStateException e) {
-            setStatus("decoder lost: " + e.getMessage());
+            if (running) setStatus("decoder lost: " + e.getMessage());
             stopCodec();
-            return false;
+            return -1;
         }
     }
 
@@ -511,6 +755,7 @@ public class StreamSource extends SurfaceSource {
                     int idx = c.dequeueOutputBuffer(info, 20000);
                     if (idx >= 0) {
                         c.releaseOutputBuffer(idx, true);   // render to the panel surface
+                        rendered++;
                     }
                 } catch (IllegalStateException e) {
                     break;

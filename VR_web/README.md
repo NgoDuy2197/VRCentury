@@ -172,7 +172,7 @@ default route.
 | x264 `sliced-threads=0` → chuyển sang **frame threading**, giữ lại (số luồng − 1) khung | **+240 ms** | 0 | thời điểm gói ra khỏi encoder so với pts, cùng nguồn `-re` |
 | `ddagrab` một luồng, `hwdownload` luồng khác → hàng đợi giữa hai luồng luôn đầy | **145 ms** (trung vị) | **13 ms** | (lúc tới − pts) so với khung tươi nhất |
 | Luồng H.264 thô không có dấu hết-khung → khung N chỉ được giải mã khi khung N+1 bắt đầu tới | 1 khung (16,7 ms @60) | 0 | theo cấu trúc: server giờ gửi từng access unit trọn vẹn |
-| TCP: mất 1 gói là mọi khung phía sau đứng chờ | không giới hạn | tối đa 60 ms rồi bỏ khung đó | giả lập mất 3% / 15% gói: lấy lại 652/652 và 2980/2980, bỏ 0 khung |
+| TCP: mất 1 gói là mọi khung phía sau đứng chờ | không giới hạn | chờ gói gửi lại tối đa 0,25–0,6 s rồi bỏ khung đó | giả lập mất 3% / 15% gói: lấy lại 652/652 và 2980/2980, bỏ 0 khung |
 
 Ba dòng đầu là **ở máy tính**, nên đổi mạng không chữa được — đó là lý do stream chậm cả khi
 Wi-Fi tốt.
@@ -190,8 +190,9 @@ Cách làm, theo từng dòng:
   tách ra từng khung và đổi lại Annex-B, chèn SPS/PPS trước mỗi keyframe.
 - **Truyền**: mỗi khung cắt thành datagram ≤ 1200 byte, có số thứ tự. Điện thoại thấy thiếu số
   nào thì xin lại đúng số đó qua kênh điều khiển (`{"t":"nack","s":[...]}`), server giữ ~1,5 s
-  datagram gần nhất để gửi lại. Khung có lỗ chỉ được chờ 60 ms; quá thì bỏ và chạy tiếp từ
-  keyframe kế (2 giây một cái).
+  datagram gần nhất để gửi lại. Khung có lỗ được chờ 0,25–0,6 s (tuỳ độ trễ khứ hồi đo được);
+  quá thì bỏ và chạy tiếp từ keyframe kế (1 giây một cái). Chi tiết ở mục "Giật / treo hình"
+  ngay dưới.
 - **Điện thoại**: giữ `WifiLock` chế độ `FULL_LOW_LATENCY` (Android 10+) trong lúc stream để
   radio Wi-Fi không ngủ giữa các beacon; decoder bật `KEY_LOW_LATENCY` + các khoá vendor tương
   đương.
@@ -205,13 +206,88 @@ server:
 VRCenturyServer.exe --no-udp
 ```
 
-[Unverified] Các con số trên đo ở **phía máy tính** và trên JVM với code mạng thật của app.
-Phần giải mã `MediaCodec` trên điện thoại và đường USB tethering chưa được đo trên thiết bị
-thật trong lần sửa này.
+Bảng trên đo ở **phía máy tính**. Phần trên điện thoại (giải mã `MediaCodec`, Wi-Fi thật) đo ở
+mục kế. [Unverified] Đường **USB tethering** chưa được thử với cáp thật.
 
 **Giới hạn còn lại**: ffmpeg dạng dòng lệnh không ép được keyframe theo yêu cầu, nên khi một
-khung mất hẳn thì hình đứng tới keyframe kế (tối đa 2 giây). Trên máy đo, đường chụp
-`ddagrab` + x264 giữ được khoảng 57–59 fps chứ không tròn 60.
+khung mất hẳn thì hình đứng tới keyframe kế (tối đa 1 giây). Trên máy đo, đường chụp
+`ddagrab` + x264 giữ được khoảng 55–59 fps chứ không tròn 60 (chụp lỡ nhịp ~3–8% số khung);
+thử mã hoá thẳng trên GPU Intel (`h264_qsv` zero-copy) thì fps không hơn mà trễ lại tệ hơn
+(trung vị 27 ms, p95 87 ms so với 14 / 29 ms của x264), nên mặc định vẫn là x264.
+
+#### Giật / treo hình trên Wi-Fi — đo trên điện thoại thật
+
+Đo trên Redmi Note 8 (Snapdragon 665, decoder `c2.qti.avc.decoder`), Wi-Fi **2,4 GHz** 802.11n
+link 65 Mbps, máy tính ở 5 GHz cùng router. Nguồn hình là `--capture pattern`: hình thử toàn
+chuyển động, khung nào cũng to hết mức bitrate cho phép — đúng cái mà mở video toàn màn hình
+gây ra cho luồng stream.
+
+| | Bản UDP đầu tiên | Bây giờ |
+|---|---|---|
+| Datagram server phải gửi lại | **4.400/giây**, nhiều hơn cả 2.640/giây gửi mới | 0,1–1,6% |
+| Khung hiện ra | giật, treo | **60,2 khung/giây** suốt 74 giây |
+| Khung bị bỏ | liên tục | 0 |
+| Mất thật / lấy lại được | — | 0,59% / 100% |
+| Khung chờ lâu nhất | — | 68 ms |
+| Lúc mới kết nối | đứng hình ~1,5 giây | có hình sau 0,1–0,3 giây |
+
+Bốn lỗi, cái nào cũng tìm ra nhờ dòng log 2 giây một lần trên điện thoại:
+
+1. **Xin gửi lại tự gây nghẽn.** App xin lại mỗi gói thiếu **mỗi 8 ms**, server cứ xin là gửi.
+   Trên Wi-Fi có tải, câu trả lời mất lâu hơn thế, nên mỗi gói mất được xin — và được gửi —
+   nhiều lần; bản sao chiếm chỗ của luồng thật, mất thêm, xin thêm. Đường truyền tải được
+   ~39 Mbps, luồng 25 Mbps, vậy mà server đẩy tổng cộng ~68 Mbps. Chỉ lộ ra khi khung to (video);
+   màn hình tĩnh mỗi khung vài gói nên êm. Giờ: app đo thời gian khứ hồi và chỉ xin lại sau khi
+   câu trả lời rõ ràng đã phải tới (tối thiểu 30 ms); server không gửi một gói hai lần trong
+   15 ms và tổng số gửi lại không quá 25% luồng.
+2. **Gói đến trễ bị coi là gói mất.** Trên Wi-Fi khoảng **15% số gói** phát hỏng lần đầu, sóng
+   tự phát lại, gói tới trễ vài ms và sai thứ tự — không mất gì cả. App xin lại ngay nên server
+   gửi thừa ~10% luồng, và tỉ lệ "mất" trông như 8–12% ở **mọi** bitrate. Giờ một khoảng trống
+   chỉ thành "mất" khi nó thiếu lâu hơn mức trễ bình thường (tự đo, 4–25 ms).
+3. **Bỏ khung quá sớm.** Sóng khựng 50–100 ms (đo được: khứ hồi nhảy từ 3 lên 54 ms) là đủ vượt
+   hạn chờ 90 ms cũ; bỏ một khung thì mọi khung sau đó vô dụng tới keyframe kế, tức đổi một cú
+   khựng không ai để ý lấy 1,5 giây đứng hình. Giờ chờ 0,25–0,6 s rồi phát dồn phần tồn; keyframe
+   1 giây một cái thay vì 2; và khi hàng đợi giải mã đang tồn ≥ 12 khung mà keyframe tới thì
+   **nhảy thẳng tới keyframe đó** (về lại "hiện tại" thay vì chạy trễ).
+4. **Keyframe quá to.** Bộ đệm rate-control 1/8 giây cho phép keyframe 390 KB = 325 datagram;
+   đường 39 Mbps cần 80 ms mới chuyển xong, các khung sau xếp hàng phía sau. Giờ bộ đệm là 3
+   khung (156 KB ở 25 Mbps).
+
+Kèm theo:
+
+- **Giải mã tách khỏi luồng nhận.** Trước đây luồng nhận gói vừa nhận vừa đẩy khung vào decoder,
+  decoder bận là việc xin lại gói cũng trễ theo. Decoder còn được **tạo sẵn** ngay lúc kết nối
+  (phần tạo mất ~270 ms trong ~420 ms khởi động trên máy đo).
+- **Bitrate theo tốc độ link.** Trên Wi-Fi, app không xin quá **1/3 tốc độ link** đang có
+  (link 65 Mbps → xin 21 thay vì 25). Trên cáp USB thì không giới hạn. Nếu mất thật ≥ 8% (hoặc
+  bỏ ≥ 3 khung) trong 3 cửa sổ 2 giây liên tiếp, app tự kết nối lại ở 2/3 bitrate và báo
+  `duong truyen khong tai noi X Mbps - giam con Y Mbps`. Bấm **Thử lại ngay** để về bitrate gốc.
+
+Tự xem đường truyền của mình (điện thoại cắm cáp, bật USB debugging):
+
+```bash
+adb logcat -s StreamSource
+```
+
+```
+stat 2s: 4362 goi, den tre 657, mat 0 (0%), lay lai 0 | khung nhan 120, cham>30ms 0, bo 0,
+cho lau nhat 18 ms | khu hoi 2 ms | hang doi giai ma 0, hien 120 khung, decoder bo 0 | 21 Mbps
+```
+
+`den tre` = gói tới sai thứ tự (bình thường trên Wi-Fi), `mat` = gói phải xin lại, `bo` = khung
+bỏ hẳn (mỗi lần là một lần đứng hình), `hien` = khung thật sự ra màn hình trong 2 giây.
+Thử sức tải của đường truyền mà không cần mở video:
+
+```bash
+VRCenturyServer.exe --capture pattern
+```
+
+**Vẫn nên đổi mạng**: điện thoại ở 2,4 GHz thì mỗi khung 21 Mbps mất 15–27 ms mới tới đủ (đo
+được ở cột `cho lau nhat`), chưa kể nhiễu. Cho điện thoại bắt SSID 5 GHz của cùng router, hoặc
+đi cáp USB.
+
+[Unverified] Chưa thử với đúng MPC-HC đang phát video; hình thử `pattern` thay cho nó. Chưa thử
+trên máy khác ngoài Redmi Note 8.
 
 #### Không nghe thấy tiếng?
 

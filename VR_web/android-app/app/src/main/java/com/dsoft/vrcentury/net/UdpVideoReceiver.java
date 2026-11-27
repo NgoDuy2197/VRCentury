@@ -19,9 +19,27 @@ import java.util.HashMap;
  * behind it until the retransmission lands, and whatever piled up meanwhile is
  * then played out late - the stream never drops anything, so it never catches
  * up. Here the only thing that is ever waited for is the single frame with a
- * hole in it, for at most {@link #HEAD_TIMEOUT_NS}, while the missing datagrams
- * are asked for again by number. If they do not come, that frame is abandoned
- * and the picture resumes at the next keyframe.
+ * hole in it, for a bounded time, while the missing datagrams are asked for
+ * again by number. If they do not come, that frame is abandoned and the picture
+ * resumes at the next keyframe.
+ *
+ * Two things about Wi-Fi shape how that asking is done, both measured on a
+ * phone on a 2.4 GHz link:
+ *
+ *  - A gap in the sequence numbers is usually NOT a loss. About one datagram in
+ *    ten fails its first transmission on the air, the radio re-sends it by
+ *    itself, and it turns up a few milliseconds late and out of order. Asking
+ *    for those at once made the server send a tenth of the stream twice for
+ *    nothing - and made the link look far worse than it was. So a missing
+ *    datagram is only asked for once it has stayed missing longer than late
+ *    ones normally take ({@link #askDelayNs}).
+ *
+ *  - Asking again has to be paced by how long an answer really takes. The
+ *    first version asked every 8 ms; under load an answer needed far longer,
+ *    so each loss was asked for - and answered - several times, the copies
+ *    filled the link, more was lost: more datagrams re-sent than sent. The
+ *    round trip is measured now and a datagram is asked for again only after
+ *    it has clearly had time to arrive.
  *
  * Wire format of one datagram (big endian), must match pc-server/server.py:
  *   u8  0x56     u8 flags (bit0 = keyframe)   u16 session id
@@ -48,23 +66,27 @@ public class UdpVideoReceiver {
     private static final int HEADER = 16;
     private static final int MAGIC = 0x56;
 
-    /** How long a frame with a hole may hold up the ones behind it. */
-    private static final long HEAD_TIMEOUT_NS = 60_000_000L;
-    private static final long NACK_RETRY_NS = 8_000_000L;
-    private static final long NACK_FORGET_NS = 120_000_000L;
-    private static final long TICK_NS = 500_000_000L;
-    private static final int MAX_MISSING = 256;
+    private static final long MS = 1_000_000L;
+    private static final long TICK_NS = 500 * MS;
+    private static final int MAX_MISSING = 512;
+    /** A hole this wide is a break in the stream, not a few lost packets. */
+    private static final int MAX_GAP = 256;
+    private static final int MAX_ASKS = 10;
+    /** A frame that took longer than this to complete counts as "late". */
+    private static final long LATE_NS = 30 * MS;
 
     private static final class Frame {
         int id, count, got, lastLen;
         boolean key;
+        long firstAt;
         byte[] data = new byte[0];
         boolean[] have = new boolean[0];
 
-        void reset(int id, int count, boolean key) {
+        void reset(int id, int count, boolean key, long now) {
             this.id = id;
             this.count = count;
             this.key = key;
+            this.firstAt = now;
             got = 0;
             lastLen = 0;
             int need = count * PAYLOAD;
@@ -90,14 +112,25 @@ public class UdpVideoReceiver {
     private final long[] missSeq = new long[MAX_MISSING];
     private final long[] missFirst = new long[MAX_MISSING];
     private final long[] missAsked = new long[MAX_MISSING];
+    private final int[] missAsks = new int[MAX_MISSING];
     private int missCount = 0;
     private final long[] nackOut = new long[MAX_MISSING];
+
+    /** Smoothed time from asking for a datagram to receiving it. */
+    private long srttNs = 40 * MS;
+    /** How late out-of-order datagrams arrive: smoothed mean and deviation. */
+    private long lateNs = 3 * MS;
+    private long lateDevNs = 2 * MS;
 
     private volatile long packets = 0;
     private volatile long lost = 0;
     private volatile long recovered = 0;
+    private volatile long reordered = 0;
     private volatile long framesOut = 0;
     private volatile long framesSkipped = 0;
+    private volatile long framesLate = 0;
+    private volatile long worstWaitNs = 0;
+    private volatile int rttMs = 40;
 
     /** Binds a socket on any free port and returns that port for the hello. */
     public int open() throws IOException {
@@ -129,16 +162,70 @@ public class UdpVideoReceiver {
         if (t != null && t != Thread.currentThread()) {
             t.interrupt();
             // The caller tears the decoder down next; make sure this thread is
-            // no longer in the middle of feeding it a frame.
+            // no longer in the middle of handing over a frame.
             try { t.join(300); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
         }
     }
 
     public long packets() { return packets; }
+    /** Datagrams that stayed missing long enough to be asked for again. */
     public long lost() { return lost; }
+    /** ...and of those, how many arrived after being asked for. */
     public long recovered() { return recovered; }
-    public long framesSkipped() { return framesSkipped; }
+    /** Datagrams that merely arrived out of order, a little late. Not losses. */
+    public long reordered() { return reordered; }
     public long framesOut() { return framesOut; }
+    /** Frames given up on because their datagrams never came. */
+    public long framesSkipped() { return framesSkipped; }
+    /** Frames that needed more than 30 ms from first datagram to complete. */
+    public long framesLate() { return framesLate; }
+    /** Measured ask-to-arrival time of re-sent datagrams. */
+    public int rttMs() { return rttMs; }
+
+    /** Longest first-datagram-to-complete time since the last call, in ms. */
+    public int takeWorstWaitMs() {
+        long w = worstWaitNs;
+        worstWaitNs = 0;
+        return (int) (w / MS);
+    }
+
+    // ---- timing, all derived from the measured round trip ------------------
+
+    /**
+     * How long a gap is left alone before it is treated as a loss: the usual
+     * lateness of out-of-order datagrams plus four deviations.
+     */
+    private long askDelayNs() {
+        return clamp(lateNs + 4 * lateDevNs, 4 * MS, 25 * MS);
+    }
+
+    /**
+     * How long to wait before asking for the same datagram again. Never under
+     * 30 ms: the server will not send one datagram twice within 15 ms, and a
+     * request that arrives inside that window is simply wasted.
+     */
+    private long retryNs() {
+        return clamp(srttNs * 3 / 2 + 5 * MS, 30 * MS, 150 * MS);
+    }
+
+    /**
+     * How long a frame with a hole may hold up the ones behind it.
+     *
+     * Long, deliberately. Giving up on a frame does not cost one frame: every
+     * later picture is built on it, so the screen then stands still until the
+     * next keyframe - up to a second. A Wi-Fi link that hiccups for 50-100 ms
+     * (seen on 2.4 GHz: round trip jumping from 3 ms to 54 ms) was enough to
+     * trip the old 90 ms limit and turn a hitch nobody would notice into a
+     * 1.5 s freeze. Waiting a quarter second or more for the re-sent
+     * datagrams, then playing the backlog out quickly, is the better trade.
+     */
+    private long headTimeoutNs() {
+        return clamp(askDelayNs() + srttNs * 6 + 200 * MS, 250 * MS, 600 * MS);
+    }
+
+    private static long clamp(long v, long lo, long hi) {
+        return v < lo ? lo : (v > hi ? hi : v);
+    }
 
     // ---- receive loop ------------------------------------------------------
 
@@ -194,16 +281,36 @@ public class UdpVideoReceiver {
         if (seq > maxSeq) {
             long gap = seq - maxSeq - 1;
             if (gap > 0) {
-                lost += gap;
-                // A gap this wide is not a few lost packets, it is a break in
-                // the stream; asking for all of it again would only add load.
-                if (gap <= 96) {
+                if (gap <= MAX_GAP) {
                     for (long s = maxSeq + 1; s < seq; s++) addMissing(s, now);
+                } else {
+                    lost += gap;                        // too many to ask for
                 }
             }
             maxSeq = seq;
-        } else if (removeMissing(seq)) {
-            recovered++;
+        } else {
+            int i = findMissing(seq);
+            if (i >= 0) {
+                if (missAsks[i] == 0) {
+                    // Never asked for: it was only late. Learn how late.
+                    long sample = now - missFirst[i];
+                    long err = Math.abs(sample - lateNs);
+                    lateNs = (lateNs * 7 + sample) / 8;
+                    lateDevNs = (lateDevNs * 3 + err) / 4;
+                    reordered++;
+                } else {
+                    // Only a datagram asked for exactly once says how long an
+                    // answer takes; after a second ask it is unclear which
+                    // one this is the answer to.
+                    if (missAsks[i] == 1) {
+                        long sample = now - missAsked[i];
+                        srttNs = (srttNs * 7 + sample) / 8;
+                        rttMs = (int) (srttNs / MS);
+                    }
+                    recovered++;
+                }
+                removeMissingAt(i);
+            }
         }
 
         // -- put the payload into its frame ---------------------------------
@@ -223,7 +330,7 @@ public class UdpVideoReceiver {
         Frame f = frames.get(fid);
         if (f == null) {
             f = pool.isEmpty() ? new Frame() : pool.pop();
-            f.reset(fid, count, key);
+            f.reset(fid, count, key, now);
             frames.put(fid, f);
         }
         if (count != f.count || f.have[idx]) return;
@@ -232,11 +339,11 @@ public class UdpVideoReceiver {
         f.got++;
         if (idx == count - 1) f.lastLen = plen;
 
-        deliverReady();
+        deliverReady(now);
     }
 
     /** Hands over every complete frame at the head of the line, in order. */
-    private void deliverReady() {
+    private void deliverReady(long now) {
         while (true) {
             Frame f = frames.get(nextFrame);
             if (f == null || f.got < f.count) return;
@@ -244,6 +351,9 @@ public class UdpVideoReceiver {
             nextFrame++;
             blockedSince = 0;
             framesOut++;
+            long wait = now - f.firstAt;
+            if (wait > LATE_NS) framesLate++;
+            if (wait > worstWaitNs) worstWaitNs = wait;
             try {
                 sink.onFrame(f.data, (f.count - 1) * PAYLOAD + f.lastLen, f.key);
             } finally {
@@ -254,11 +364,12 @@ public class UdpVideoReceiver {
 
     private void housekeeping(long now) {
         // -- a frame with a hole in it is holding up the line ----------------
+        long headTimeout = headTimeoutNs();
         if (frames.isEmpty()) {
             blockedSince = 0;
         } else if (blockedSince == 0) {
             blockedSince = now;
-        } else if (!waitKey && now - blockedSince > HEAD_TIMEOUT_NS) {
+        } else if (!waitKey && now - blockedSince > headTimeout) {
             framesSkipped++;
             int resume = -1;
             for (Frame f : frames.values()) {
@@ -268,7 +379,7 @@ public class UdpVideoReceiver {
                 dropBefore(resume);
                 nextFrame = resume;
                 blockedSince = 0;
-                deliverReady();
+                deliverReady(now);
             } else {
                 resync();
             }
@@ -276,14 +387,21 @@ public class UdpVideoReceiver {
 
         // -- ask again for what is still missing -----------------------------
         if (missCount == 0) return;
+        long retry = retryNs();
+        long askDelay = askDelayNs();
         int n = 0;
         for (int i = 0; i < missCount; ) {
-            if (now - missFirst[i] > NACK_FORGET_NS) {
-                removeMissingAt(i);
+            if (now - missFirst[i] > headTimeout || missAsks[i] >= MAX_ASKS && now - missAsked[i] > retry) {
+                removeMissingAt(i);                     // its frame is gone by now anyway
                 continue;
             }
-            if (now - missAsked[i] >= NACK_RETRY_NS) {
+            boolean due = missAsks[i] == 0
+                    ? now - missFirst[i] >= askDelay
+                    : missAsks[i] < MAX_ASKS && now - missAsked[i] >= retry;
+            if (due) {
+                if (missAsks[i] == 0) lost++;           // only now is it a loss
                 missAsked[i] = now;
+                missAsks[i]++;
                 nackOut[n++] = missSeq[i];
             }
             i++;
@@ -315,24 +433,22 @@ public class UdpVideoReceiver {
         }
     }
 
-    // ---- missing-packet list (tiny, so plain arrays) -----------------------
+    // ---- missing-packet list (small, so plain arrays) ----------------------
 
     private void addMissing(long seq, long now) {
         if (missCount >= MAX_MISSING) return;
         missSeq[missCount] = seq;
         missFirst[missCount] = now;
-        missAsked[missCount] = 0;                       // due immediately
+        missAsked[missCount] = 0;
+        missAsks[missCount] = 0;                        // not asked for yet: may only be late
         missCount++;
     }
 
-    private boolean removeMissing(long seq) {
+    private int findMissing(long seq) {
         for (int i = 0; i < missCount; i++) {
-            if (missSeq[i] == seq) {
-                removeMissingAt(i);
-                return true;
-            }
+            if (missSeq[i] == seq) return i;
         }
-        return false;
+        return -1;
     }
 
     private void removeMissingAt(int i) {
@@ -340,5 +456,6 @@ public class UdpVideoReceiver {
         missSeq[i] = missSeq[missCount];
         missFirst[i] = missFirst[missCount];
         missAsked[i] = missAsked[missCount];
+        missAsks[i] = missAsks[missCount];
     }
 }
