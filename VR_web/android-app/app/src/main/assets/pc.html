@@ -22,7 +22,7 @@
   .pc-hint { font-size: 17px; color: var(--dim, #5C6779); line-height: 1.4; }
   .pc-row { display: flex; gap: 12px; margin-bottom: 12px; }
   .pc-row button { flex: 1; }
-  #found { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+  #found { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;
            margin-bottom: 10px; }
   #found button { min-height: 52px; font-size: 20px; }
 </style>
@@ -46,8 +46,9 @@
   <!-- Kept short on purpose: the card has to fit the panel without shrinking,
        and "Dò tìm máy tính" now answers most of what this used to explain. -->
   <div class="pc-hint">
-    Cần <b>VRCenturyServer.exe</b> đang chạy trên máy tính, cùng Wi-Fi, tường lửa mở cổng 47810.
-    Thẻ này tự biến mất khi có hình. Không có tiếng: server chỉ bắt tiếng khi máy tính đang phát.
+    Cần <b>VRCenturyServer.exe</b> đang chạy, tường lửa mở cổng 47810. Nối bằng <b>cáp USB</b>
+    (bật "Chia sẻ kết nối qua USB" trên điện thoại) hoặc cùng Wi-Fi 5 GHz, rồi bấm Dò tìm.
+    Thẻ này tự biến mất khi có hình.
   </div>
 </div>
 
@@ -86,19 +87,30 @@
     setTimeout(function () {
       var raw = String(call('discoverPc') || '');
       box.innerHTML = '';
-      var ips = raw.match(/"ip":"([0-9.]+)"/g) || [];
-      if (!ips.length) {
+      // Each entry says which link the server answered on. The same PC shows
+      // up once per link, and the cable one comes first.
+      var list = [];
+      try { list = JSON.parse(raw) || []; } catch (e) {
+        (raw.match(/"ip":"([0-9.]+)"/g) || []).forEach(function (m) {
+          list.push({ ip: m.split('"')[3], via: '' });
+        });
+      }
+      if (!list.length) {
         var none = document.createElement('div');
         none.className = 'pc-hint';
         none.textContent = 'Không thấy server nào. Kiểm tra: server đã chạy chưa, '
-          + 'hai máy có cùng Wi-Fi không, tường lửa Windows có chặn cổng 47810 không.';
+          + 'hai máy có nối nhau không (cùng Wi-Fi, hoặc cáp USB + bật "Chia sẻ kết nối qua USB"), '
+          + 'tường lửa Windows có chặn cổng 47810 không.';
         box.appendChild(none);
         return;
       }
-      ips.forEach(function (m) {
-        var ip = m.split('"')[3];
+      var VIA = { usb: ' · cáp USB', wifi: ' · Wi-Fi', hotspot: ' · hotspot', lan: ' · mạng dây' };
+      list.forEach(function (s) {
+        var ip = String(s.ip || '');
+        if (!ip) return;
         var b = document.createElement('button');
-        b.textContent = ip;
+        b.textContent = ip + (VIA[s.via] || '');
+        if (s.via === 'usb') b.className = 'primary';
         b.addEventListener('click', function () {
           call('connectPc', ip, parseInt(call('getSetting', 'pcPort'), 10) || 47810);
         });

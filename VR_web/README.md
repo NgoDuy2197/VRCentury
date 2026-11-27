@@ -10,6 +10,7 @@ VRCentury/
 ├── pc-server/               <- server chạy trên PC: stream màn hình + tiếng + nhận điều khiển
 │   ├── run-server.bat       <- chạy server từ source (tự cài ffmpeg + audio backend)
 │   ├── build-exe.bat        <- đóng gói thành 1 file .exe duy nhất
+│   ├── usb-cable-setup.bat  <- chạy 1 lần khi nối bằng cáp USB (metric + tường lửa)
 │   ├── server.py
 │   ├── gamepad_map.json
 │   └── dist/                <- sau khi build: VRCenturyServer.exe + bin/ffmpeg.exe
@@ -131,7 +132,94 @@ hoặc tab "Máy tính" trong kính) → màn hình PC hiện lên thành màn h
   định: stick trái → WASD, stick phải → chuột, cò → chuột trái/phải, A → Space. Sửa trong
   `pc-server\gamepad_map.json` (giá trị là mã Windows virtual-key).
 
+#### Độ trễ: hai đường nối máy tính ↔ điện thoại
+
+Video giờ đi bằng **UDP** (tiếng và điều khiển vẫn trên TCP). Chọn một trong hai đường; app tự
+nhận ra đang đi đường nào và ghi trên dòng trạng thái (`cap USB, UDP - mat 0 goi, ...`).
+
+**Đường 1 — không dây**
+
+1. Cách ngắn nhất: bật **Mobile Hotspot** trên chính máy tính (Settings → Network → Mobile
+   hotspot, băng tần **5 GHz**), cho điện thoại bắt vào đó. Hình đi thẳng PC → điện thoại, không
+   vòng qua router. Hoặc dùng router sẵn có, miễn là 5 GHz.
+2. Chạy server, trong app bấm **Dò tìm máy tính** → chọn IP.
+
+**Đường 2 — cáp USB (USB tethering), không cần ADB**
+
+1. Cắm cáp **dữ liệu** USB → Type-C, trên điện thoại bật **Chia sẻ kết nối qua USB / USB
+   tethering**. Windows hiện thêm một card mạng (Remote NDIS / UsbNcm).
+2. Chạy `pc-server\usb-cable-setup.bat` **một lần** (tự xin quyền admin). Nó:
+   - đặt **Interface metric = 100** cho card USB. Không làm bước này thì Windows tưởng điện
+     thoại là đường ra Internet và đẩy lưu lượng của máy tính sang đó (tốn data, rớt Wi-Fi).
+     Metric cao → máy tính vẫn ra mạng bằng Wi-Fi; riêng điện thoại thì vẫn đi cáp vì nó nằm
+     ngay trên dải mạng của cáp.
+   - mở tường lửa 47810/TCP + 47811/UDP cho **mọi profile**: Windows xếp card tethering vào
+     "Public", luật chỉ cho "Private" không có tác dụng ở đó.
+   Làm tay cũng được: `ncpa.cpl` → chuột phải card USB → Properties → IPv4 → Advanced → bỏ
+   *Automatic metric*, nhập 100.
+3. Chạy server. Màn hình khởi động liệt kê từng IP kèm loại đường (`USB CABLE`, `Wi-Fi`,
+   `Mobile Hotspot`) và cảnh báo nếu metric card USB chưa cao hơn Wi-Fi.
+4. Trong app bấm **Dò tìm máy tính** → mục có chữ **cáp USB** đứng đầu.
+
+Hai card chạy song song không giẫm nhau: server **bind socket UDP vào đúng địa chỉ mà điện
+thoại đã kết nối tới**, nên hình luôn đi cùng đường với kết nối điều khiển, không phụ thuộc
+default route.
+
+#### Trễ nằm ở đâu — đo trên máy này (12 luồng CPU, 1920×1080 → 1600×900@60)
+
+| Chỗ | Trước | Sau | Đo bằng |
+|---|---|---|---|
+| x264 `sliced-threads=0` → chuyển sang **frame threading**, giữ lại (số luồng − 1) khung | **+240 ms** | 0 | thời điểm gói ra khỏi encoder so với pts, cùng nguồn `-re` |
+| `ddagrab` một luồng, `hwdownload` luồng khác → hàng đợi giữa hai luồng luôn đầy | **145 ms** (trung vị) | **13 ms** | (lúc tới − pts) so với khung tươi nhất |
+| Luồng H.264 thô không có dấu hết-khung → khung N chỉ được giải mã khi khung N+1 bắt đầu tới | 1 khung (16,7 ms @60) | 0 | theo cấu trúc: server giờ gửi từng access unit trọn vẹn |
+| TCP: mất 1 gói là mọi khung phía sau đứng chờ | không giới hạn | tối đa 60 ms rồi bỏ khung đó | giả lập mất 3% / 15% gói: lấy lại 652/652 và 2980/2980, bỏ 0 khung |
+
+Ba dòng đầu là **ở máy tính**, nên đổi mạng không chữa được — đó là lý do stream chậm cả khi
+Wi-Fi tốt.
+
+Cách làm, theo từng dòng:
+
+- **Encoder**: bỏ `sliced-threads=0`. `-tune zerolatency` vốn đã là sliced threads (0 khung trễ).
+  Nhiều slice mỗi khung không còn là vấn đề vì điện thoại nhận **cả access unit trong một input
+  buffer**. Encoder phần cứng cũng được đặt tương ứng (`h264_qsv -async_depth 1`, mặc định là 4
+  khung xếp hàng; `h264_amf -async_depth 1`, mặc định 16; `h264_nvenc -zerolatency 1 -delay 0`).
+- **Chụp màn hình**: cả chuỗi `ddagrab,hwdownload,format,scale` nằm **trong cùng một graph
+  chụp** + `-thread_queue_size 1`. Máy không kịp 60 fps thì bỏ khung ở nguồn (lần chụp kế lấy
+  hình *lúc đó*), không xếp hàng khung cũ.
+- **Ranh giới khung**: ffmpeg xuất **FLV** ra pipe (tag có độ dài) thay cho H.264 thô, server
+  tách ra từng khung và đổi lại Annex-B, chèn SPS/PPS trước mỗi keyframe.
+- **Truyền**: mỗi khung cắt thành datagram ≤ 1200 byte, có số thứ tự. Điện thoại thấy thiếu số
+  nào thì xin lại đúng số đó qua kênh điều khiển (`{"t":"nack","s":[...]}`), server giữ ~1,5 s
+  datagram gần nhất để gửi lại. Khung có lỗ chỉ được chờ 60 ms; quá thì bỏ và chạy tiếp từ
+  keyframe kế (2 giây một cái).
+- **Điện thoại**: giữ `WifiLock` chế độ `FULL_LOW_LATENCY` (Android 10+) trong lúc stream để
+  radio Wi-Fi không ngủ giữa các beacon; decoder bật `KEY_LOW_LATENCY` + các khoá vendor tương
+  đương.
+
+Không cần cấu hình gì: app tự xin UDP trong handshake. Nếu **4 giây sau khi kết nối mà không
+có datagram nào tới** (có thứ gì giữa hai máy chặn UDP), app báo
+`UDP khong toi duoc dien thoai - chuyen sang TCP` và kết nối lại bằng TCP. Ép TCP từ phía
+server:
+
+```bash
+VRCenturyServer.exe --no-udp
+```
+
+[Unverified] Các con số trên đo ở **phía máy tính** và trên JVM với code mạng thật của app.
+Phần giải mã `MediaCodec` trên điện thoại và đường USB tethering chưa được đo trên thiết bị
+thật trong lần sửa này.
+
+**Giới hạn còn lại**: ffmpeg dạng dòng lệnh không ép được keyframe theo yêu cầu, nên khi một
+khung mất hẳn thì hình đứng tới keyframe kế (tối đa 2 giây). Trên máy đo, đường chụp
+`ddagrab` + x264 giữ được khoảng 57–59 fps chứ không tròn 60.
+
 #### Không nghe thấy tiếng?
+
+**Lỗi thật đã sửa trong lần này:** server viết JSON handshake dạng `"audio_on": true` (có dấu
+cách), còn app tìm đúng chuỗi `"audio_on":true` — không bao giờ khớp, nên app **luôn tắt
+tiếng** khi nối tới máy tính (nối tới điện thoại-làm-server thì không bị). Cùng lý do, mọi số
+trong handshake (`audio_rate`, `w`, `h`...) đều rơi về giá trị mặc định. Giờ app đọc được cả
+hai dạng và server viết dạng không dấu cách.
 
 Đo trên máy thật thì đường tiếng chạy đủ 192 KB/s PCM, nhưng có hai điều phải biết:
 
@@ -173,8 +261,9 @@ Kèm theo:
   phải dò.
 - Bỏ luôn bộ `scale` khi kích thước yêu cầu **đúng bằng** kích thước chụp — không đổi kích thước
   thì không cần khâu đổi kích thước.
-- `-bsf:v dump_extra`: SPS/PPS luôn đi trước mỗi keyframe, để MediaCodec trên điện thoại bắt được
-  hình ngay và lấy lại được nếu mất đồng bộ.
+- SPS/PPS luôn đi trước mỗi keyframe, để MediaCodec trên điện thoại bắt được hình ngay và lấy
+  lại được nếu mất đồng bộ. (Trước đây nhờ `-bsf:v dump_extra`; giờ server tự chèn khi tách
+  khung từ FLV.)
 - Encoder phần cứng có sẵn sau cờ `--encoder auto|nvenc|qsv|amf` (mặc định vẫn `x264` — dòng
   bitstream mà điện thoại đang giải mã tốt). Server cũng **chạy thử** encoder trước khi tin.
 
@@ -895,7 +984,8 @@ hai mép bắt đầu gặp nhau sau gáy.
 | `Panel` | Màn hình ảo nằm trên hình trụ quanh người; hit-test tia nhìn bằng toán hình trụ |
 | `HeadTracker` | `GAME_ROTATION_VECTOR` → ma trận view; căn chỉnh lưu **toàn bộ** hướng xoay |
 | `WebPanelSource` | WebView thật vẽ vào `SurfaceTexture`; gaze được phát lại thành `MotionEvent` thật nên web nào cũng chạy đúng |
-| `StreamSource` | Tách NAL Annex-B → `MediaCodec` phần cứng → thẳng vào texture panel |
+| `StreamSource` | Nhận từng access unit H.264 (UDP, hoặc TCP) → `MediaCodec` phần cứng → thẳng vào texture panel |
+| `UdpVideoReceiver` | Ghép datagram thành khung theo thứ tự, xin lại gói mất, bỏ khung quá hạn |
 | `MediaSource` | Ảnh → texture 2D; video → `MediaPlayer` → OES texture |
 | `CameraSource` | Camera2 → OES texture dùng làm nền AR |
 | `PhoneHost` | Máy này làm server: MediaProjection + MediaCodec + phát cho nhiều máy xem |
@@ -907,12 +997,18 @@ hai mép bắt đầu gặp nhau sau gáy.
 **PC server** — thư viện chuẩn Python + ffmpeg (+ `pyaudiowpatch` cho tiếng):
 
 ```
-client -> server : 1 dòng JSON handshake, rồi các gói [4 byte độ dài][JSON điều khiển]
-server -> client : 1 dòng JSON trả lời, rồi luồng gói
+client -> server : 1 dòng JSON handshake (có "udp":<cổng UDP điện thoại đang nghe>),
+                   rồi các gói [4 byte độ dài][JSON điều khiển]
+                   (kể cả {"t":"nack","s":[...]} và {"t":"ping"} 2 lần/giây)
+server -> client : 1 dòng JSON trả lời ("udp":true, "udp_sid":N, "au":true), rồi luồng gói TCP
                      [1 byte loại][4 byte độ dài][dữ liệu]
-                     loại 1 = video H.264 Annex-B
+                     loại 1 = video, MỘT access unit H.264 Annex-B (chỉ khi không dùng UDP)
                      loại 2 = audio PCM s16le interleaved
-dò tìm           : UDP broadcast "VRCENTURY?" cổng 47811
+video qua UDP    : mỗi datagram = [16 byte header][<= 1200 byte của khung]
+                     u8 0x56 | u8 cờ (bit0 = keyframe) | u16 session id | u32 số thứ tự gói
+                     u32 số khung | u16 vị trí trong khung | u16 số gói của khung
+dò tìm           : UDP broadcast "VRCENTURY?" cổng 47811 (app phát trên MỌI card mạng,
+                   kể cả card USB tethering)
 ```
 
 Tham số hay dùng:
@@ -977,8 +1073,9 @@ Cần Pillow: `python -m pip install pillow`.
   thật thì phải có SLAM bằng camera, và đó là một dự án khác.
 - **Panel nằm trên hình trụ đứng**, có thể dịch lên/xuống chứ không nghiêng theo trục ngang.
   Đây là lựa chọn có chủ ý để hit-test tia nhìn chính xác tuyệt đối và rẻ.
-- **Trễ stream** phụ thuộc Wi-Fi. Wi-Fi 5 GHz cho khoảng vài chục ms; Wi-Fi 2,4 GHz sẽ giật.
-  Giảm `streamW/streamH` hoặc bitrate nếu bị khựng.
+- **Trễ stream**: phần ở máy tính đã rút xuống (xem "Trễ nằm ở đâu" ở mục 3). Phần còn lại là
+  đường truyền: cáp USB (USB tethering) không có sóng nên ổn định nhất; Wi-Fi nên là 5 GHz,
+  2,4 GHz sẽ giật. Giảm `streamW/streamH` hoặc bitrate nếu dòng trạng thái báo mất gói nhiều.
 - **Điều khiển chuột/phím chỉ hoạt động trên Windows** (dùng `SendInput`). Trên Linux server
   vẫn stream được nhưng phần input bị tắt. Khi **điện thoại làm server** thì không có input
   ở cả hai chiều — Android không cho phép.

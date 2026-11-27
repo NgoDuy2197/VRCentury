@@ -1914,7 +1914,7 @@ public class VrShell {
                 stream.release();
                 stream = null;
             }
-            stream = new StreamSource(host, port, prefs.streamW(), prefs.streamH(),
+            stream = new StreamSource(ctx, host, port, prefs.streamW(), prefs.streamH(),
                     prefs.streamFps(), prefs.streamMbps(), true);
             stream.setStatusListener(s -> toast = s);
             ensurePcPanel();
@@ -1994,7 +1994,12 @@ public class VrShell {
     }
 
     public StreamSource stream() { return stream; }
-    public String streamStatus() { return stream == null ? "not connected" : stream.status(); }
+    public String streamStatus() {
+        StreamSource s = stream;
+        if (s == null) return "not connected";
+        String net = s.netStatus();
+        return net.isEmpty() ? s.status() : s.status() + " | " + net;
+    }
 
     public String streamAudioStatus() {
         StreamSource s = stream;

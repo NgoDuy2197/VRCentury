@@ -65,6 +65,14 @@
         <button id="reload" class="small icon" title="Tải lại">&#10227;</button>
         <span class="pill grow" id="galleryStatus">Đang tải...</span>
       </div>
+      <!-- Video có hàng riêng: ba nút nữa nhét vào hàng trên là tràn ra ngoài tấm
+           bảng. data-dwell="always" = nhìn là bấm, không theo kiểu bấm đang đặt. -->
+      <div class="row">
+        <button id="seekBack" class="small" data-dwell="always">&#9194; Lùi 10s</button>
+        <button id="playPause" class="small" data-dwell="always">&#9199; Phát/Dừng</button>
+        <button id="seekFwd" class="small" data-dwell="always">&#9193; Tiến 10s</button>
+        <span class="pill grow" id="videoStatus">chưa có video</span>
+      </div>
       <div class="grid rows2" id="grid"></div>
       <div class="row">
         <button id="pagePrev" class="small icon">&#8249;</button>
@@ -349,6 +357,33 @@
   $('#slideNext').addEventListener('click', function () { call('slideNext'); });
   $('#slideStop').addEventListener('click', function () { call('stopAlbum'); });
 
+  /* Video trong thư viện: tua 10 giây mỗi bên và một nút dừng/phát. Cùng bộ nút
+     này còn nằm trên bảng điều khiển (tab "Ảnh, camera"), vì khi đã chiếu thì
+     trang này được cất đi để nhường chỗ cho bức hình. */
+  var SEEK_MS = 10000;
+  function paintPlayPause() {
+    var m;
+    try { m = JSON.parse(call('mediaState') || '{}'); } catch (e) { m = {}; }
+    var isVideo = m.active === true && m.video === true;
+    var b = $('#playPause');
+    b.textContent = !isVideo ? '⏯ Phát/Dừng'
+      : (m.playing ? '⏸ Tạm dừng' : '▶ Phát tiếp');
+    b.className = (isVideo && m.playing) ? 'small primary' : 'small';
+    $('#videoStatus').textContent = isVideo
+      ? mmss(m.pos) + ' / ' + mmss(m.dur) + (m.playing ? '' : ' - đang dừng')
+      : 'chưa có video';
+  }
+  function mmss(ms) {
+    var t = Math.max(0, Math.round((parseInt(ms, 10) || 0) / 1000));
+    var mi = Math.floor(t / 60), sec = t % 60;
+    return mi + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  $('#seekBack').addEventListener('click', function () { call('seek', -SEEK_MS); paintPlayPause(); });
+  $('#seekFwd').addEventListener('click', function () { call('seek', SEEK_MS); paintPlayPause(); });
+  $('#playPause').addEventListener('click', function () { call('togglePlay'); paintPlayPause(); });
+  paintPlayPause();
+  setInterval(paintPlayPause, 1000);
+
   /* ---- pc -------------------------------------------------------------- */
   $('#connect').addEventListener('click', function () {
     var h = $('#host').value.trim();
@@ -377,16 +412,25 @@
     box.innerHTML = '';
     box.appendChild(el('span', 'hint', 'Đang tìm...'));
     setTimeout(function () {
-      var raw = call('discoverPc');
+      var raw = String(call('discoverPc') || '');
       box.innerHTML = '';
-      var ips = (raw || '').match(/"ip":"([0-9.]+)"/g) || [];
-      if (!ips.length) {
-        box.appendChild(el('span', 'hint', 'Không thấy server. Kiểm tra firewall và Wi-Fi.'));
+      // Entries carry the link the server answered on; the cable comes first.
+      var list = [];
+      try { list = JSON.parse(raw) || []; } catch (e) {
+        (raw.match(/"ip":"([0-9.]+)"/g) || []).forEach(function (m) {
+          list.push({ ip: m.split('"')[3], via: '' });
+        });
+      }
+      if (!list.length) {
+        box.appendChild(el('span', 'hint',
+          'Không thấy server. Kiểm tra firewall, và hai máy đã nối nhau chưa (Wi-Fi hoặc cáp USB).'));
         return;
       }
-      ips.forEach(function (m) {
-        var ip = m.split('"')[3];
-        var b = el('button', 'good small', ip);
+      var VIA = { usb: ' · cáp USB', wifi: ' · Wi-Fi', hotspot: ' · hotspot', lan: ' · mạng dây' };
+      list.forEach(function (s) {
+        var ip = String(s.ip || '');
+        if (!ip) return;
+        var b = el('button', 'good small', ip + (VIA[s.via] || ''));
         b.addEventListener('click', function () { $('#host').value = ip; });
         box.appendChild(b);
       });

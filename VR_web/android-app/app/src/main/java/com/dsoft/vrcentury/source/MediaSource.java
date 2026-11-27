@@ -178,18 +178,32 @@ public class MediaSource extends SurfaceSource {
 
     // ---- playback controls ----------------------------------------------
 
+    /**
+     * Pause / resume. Starting again clears {@link #finished}: the flag is what
+     * the slideshow watches to roll on to the next clip, so a clip the user
+     * rewound and started again must stop looking like a clip that has ended -
+     * otherwise auto-advance skips it the moment it is playing again.
+     */
     public void togglePlay() {
         if (player == null || !prepared) return;
         try {
-            if (player.isPlaying()) player.pause(); else player.start();
+            if (player.isPlaying()) {
+                player.pause();
+            } else {
+                finished = false;
+                player.start();
+            }
         } catch (IllegalStateException ignored) { }
     }
 
+    /** Relative seek, clamped to the clip. Same reasoning about {@code finished}. */
     public void seekBy(int ms) {
         if (player == null || !prepared) return;
         try {
-            int p = Math.max(0, Math.min(player.getDuration(), player.getCurrentPosition() + ms));
+            int dur = player.getDuration();
+            int p = Math.max(0, Math.min(dur, player.getCurrentPosition() + ms));
             player.seekTo(p);
+            if (p < dur) finished = false;
         } catch (IllegalStateException ignored) { }
     }
 

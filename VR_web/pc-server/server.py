@@ -8,17 +8,29 @@ keyboard / gamepad input coming back.
 
 Protocol
 --------
-  client -> server : one JSON line   {"v":2,"w":1600,"h":900,"fps":60,"mbps":12,
-                                      "input":true,"audio":true}
+  client -> server : one JSON line   {"v":3,"w":1600,"h":900,"fps":60,"mbps":12,
+                                      "input":true,"audio":true,"udp":51234}
                      then framed control messages: [4-byte BE length][utf-8 json]
+                     ("udp" is the UDP port the phone listens on for video; leave
+                      it out or send 0 to get video on the TCP socket instead)
 
   server -> client : one JSON line   {"ok":true,"w":..,"h":..,"fps":..,"framed":true,
+                                      "au":true,"udp":true,"udp_sid":4711,
                                       "audio_on":true,"audio_rate":48000,"audio_ch":2,
                                       "audio_backend":"wasapi","audio_note":"..."}
-                     then a stream of packets:
+                     then a stream of packets on the TCP socket:
                          [1 byte type][4-byte BE length][payload]
-                         type 1 = video, H.264 Annex-B bytes
+                         type 1 = video, ONE complete H.264 access unit, Annex-B
+                                  (only when video is not going over UDP)
                          type 2 = audio, PCM signed 16-bit little endian, interleaved
+
+  video over UDP   : every datagram is [16-byte header][up to 1200 bytes of the frame]
+                         u8  0x56          u8  flags (bit0 = keyframe)
+                         u16 session id    u32 packet sequence number
+                         u32 frame number  u16 index in frame   u16 packets in frame
+                     The phone asks for lost datagrams again over the TCP control
+                     channel: {"t":"nack","s":[seq, seq, ...]}  and sends
+                     {"t":"ping"} twice a second so a vanished phone is noticed.
 
 Discovery: answers UDP "VRCENTURY?" broadcasts on port 47811.
 
@@ -27,10 +39,12 @@ Audio needs pyaudiowpatch (pip install pyaudiowpatch) - no driver, no Stereo Mix
 """
 
 import argparse
+import collections
 import ctypes
 import json
 import os
 import platform
+import random
 import re
 import shutil
 import socket
@@ -598,7 +612,7 @@ def probe_capture(ffmpeg, log=print):
         return "gdigrab"
     try:
         test = [ffmpeg, "-hide_banner", "-loglevel", "error",
-                "-f", "lavfi", "-i", "ddagrab=output_idx=0:framerate=30",
+                "-f", "lavfi", "-i", "ddagrab=output_idx=0:framerate=30,hwdownload,format=bgra",
                 "-frames:v", "4", "-f", "null", "-"]
         r = subprocess.run(test, capture_output=True, text=True, timeout=25,
                            creationflags=0x08000000 if IS_WINDOWS else 0)
@@ -636,10 +650,13 @@ def probe_encoder(ffmpeg, want, log=print):
         if not ffmpeg_has(ffmpeg, "encoders", enc):
             continue
         try:
+            # Tested with the exact options a session will use: an encoder
+            # that exists but rejects one of the low-latency switches would
+            # otherwise pass here and fail on the first real connection.
             test = [ffmpeg, "-hide_banner", "-loglevel", "error",
                     "-f", "lavfi", "-i", "color=c=black:s=640x360:r=30",
-                    "-frames:v", "8", "-c:v", enc, "-b:v", "4M",
-                    "-bf", "0", "-f", "null", "-"]
+                    "-frames:v", "8", "-pix_fmt", "nv12"] \
+                   + encoder_args(enc, 30, 4) + ["-f", "null", "-"]
             r = subprocess.run(test, capture_output=True, text=True, timeout=30,
                                creationflags=0x08000000 if IS_WINDOWS else 0)
             if r.returncode == 0:
@@ -649,6 +666,62 @@ def probe_encoder(ffmpeg, want, log=print):
             pass
     log("encoder: libx264 (CPU, ultrafast)")
     return "libx264"
+
+
+def encoder_args(encoder, fps, mbps):
+    """
+    Encoder options, every one of them chosen for latency first.
+
+    The rate-control buffer is an eighth of a second, not a quarter: the largest
+    frame the encoder may emit is what has to cross the link in one burst, and
+    that burst is latency.
+
+    libx264: -tune zerolatency already means sliced threads, and that must be
+    left alone. The old command line added sliced-threads=0, which silently
+    switched x264 to FRAME threading - and frame threading holds back
+    (threads - 1) frames before the first one comes out. Measured on a 12-thread
+    CPU at 1600x900@60: 240 ms of delay from that one option. Sliced threads
+    mean several slices per picture, which is fine now that the phone is handed
+    whole access units instead of loose NAL units.
+    """
+    rate = ["-b:v", "%dM" % mbps, "-maxrate", "%dM" % mbps,
+            "-bufsize", "%dk" % max(500, mbps * 1000 // 8)]
+    gop = fps * 2
+
+    if encoder == "libx264":
+        args = ["-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-tune", "zerolatency",
+                "-profile:v", "baseline",
+                "-pix_fmt", "yuv420p",
+                "-x264-params",
+                "keyint=%d:min-keyint=%d:scenecut=0" % (gop, gop)] + rate
+    elif encoder == "h264_nvenc":
+        args = ["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
+                "-rc", "cbr", "-zerolatency", "1", "-delay", "0",
+                "-profile:v", "baseline", "-forced-idr", "1"] + rate
+    elif encoder == "h264_qsv":
+        # async_depth defaults to 4, i.e. four frames queued inside the encoder.
+        args = ["-c:v", "h264_qsv", "-preset", "veryfast", "-async_depth", "1",
+                "-look_ahead", "0", "-profile:v", "baseline"] + rate
+    elif encoder == "h264_amf":
+        # async_depth defaults to 16 here; "higher values increase output latency".
+        args = ["-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
+                "-rc", "cbr", "-latency", "1", "-async_depth", "1",
+                "-profile:v", "baseline"] + rate
+    else:
+        args = ["-c:v", encoder] + rate
+
+    return args + ["-bf", "0", "-g", str(gop)]
+
+
+# FLV, not raw H.264, and only as far as the pipe to this process: a raw
+# Annex-B stream has no end-of-frame marker, so the reader cannot know a
+# picture is complete until the NEXT one starts - a whole frame interval of
+# delay built into the format. FLV tags carry their length, so a frame is
+# forwarded the moment its last byte leaves the encoder.
+MUX_ARGS = ["-an", "-flush_packets", "1", "-flvflags", "no_duration_filesize",
+            "-f", "flv", "-"]
 
 
 def build_ffmpeg_cmd(ffmpeg, region, out_w, out_h, fps, mbps, show_cursor,
@@ -661,15 +734,26 @@ def build_ffmpeg_cmd(ffmpeg, region, out_w, out_h, fps, mbps, show_cursor,
     scaled = (out_w != w or out_h != h)
 
     if capture == "ddagrab":
-        # The GPU hands over D3D11 frames; they come back to system memory once,
-        # in BGRA, and are converted in the same filter chain.
-        src = "ddagrab=output_idx=0:framerate=%d:draw_mouse=%d" % (fps, 1 if show_cursor else 0)
-        cmd += ["-f", "lavfi", "-i", src]
-        chain = ["hwdownload", "format=bgra"]
+        # The WHOLE chain lives inside the capture graph, download included, and
+        # the queue behind it holds one frame.
+        #
+        # It used to be "-i ddagrab  -vf hwdownload,...": capture in one thread,
+        # download in another. The download then had to wait for the capture
+        # thread, which sits inside the Desktop Duplication call most of every
+        # frame interval - so it managed about 70 fps flat out, the queue between
+        # the two stayed full, and every picture was 150-200 ms old before the
+        # encoder ever saw it (measured: median 145 ms behind the freshest frame).
+        # In one thread there is nothing to wait for and nothing to queue: the
+        # same measurement gives 13 ms. If the machine cannot keep up, the capture
+        # simply happens a little later and grabs whatever the desktop looks like
+        # THEN - a skipped frame, never an old one.
+        chain = ["ddagrab=output_idx=0:framerate=%d:draw_mouse=%d"
+                 % (fps, 1 if show_cursor else 0),
+                 "hwdownload", "format=bgra"]
         if scaled:
             chain.append("scale=%d:%d:flags=bilinear" % (out_w, out_h))
         chain.append("format=nv12" if encoder != "libx264" else "format=yuv420p")
-        cmd += ["-vf", ",".join(chain)]
+        cmd += ["-thread_queue_size", "1", "-f", "lavfi", "-i", ",".join(chain)]
     elif capture == "gdigrab":
         cmd += ["-f", "gdigrab", "-framerate", str(fps),
                 "-draw_mouse", "1" if show_cursor else "0",
@@ -687,44 +771,213 @@ def build_ffmpeg_cmd(ffmpeg, region, out_w, out_h, fps, mbps, show_cursor,
         if scaled:
             cmd += ["-vf", "scale=%d:%d:flags=bilinear" % (out_w, out_h)]
 
-    rate = ["-b:v", "%dM" % mbps, "-maxrate", "%dM" % mbps,
-            "-bufsize", "%dM" % max(1, mbps // 4)]
+    return cmd + encoder_args(encoder, fps, mbps) + MUX_ARGS
 
-    if encoder == "libx264":
-        cmd += [
-            "-c:v", "libx264",
-            "-preset", "ultrafast",
-            "-tune", "zerolatency",
-            "-profile:v", "baseline",
-            "-pix_fmt", "yuv420p",
-            # One slice per frame: the phone feeds NAL units to MediaCodec one at
-            # a time, so extra slices per picture would break the timestamps.
-            "-x264-params",
-            "keyint=%d:min-keyint=%d:scenecut=0:repeat-headers=1:sliced-threads=0"
-            % (fps * 2, fps),
-        ] + rate
-    elif encoder == "h264_nvenc":
-        cmd += ["-c:v", "h264_nvenc", "-preset", "p1", "-tune", "ull",
-                "-rc", "cbr", "-profile:v", "baseline", "-forced-idr", "1"] + rate
-    elif encoder == "h264_qsv":
-        cmd += ["-c:v", "h264_qsv", "-preset", "veryfast",
-                "-profile:v", "baseline"] + rate
-    elif encoder == "h264_amf":
-        cmd += ["-c:v", "h264_amf", "-usage", "ultralowlatency", "-quality", "speed",
-                "-rc", "cbr", "-profile:v", "baseline"] + rate
-    else:
-        cmd += ["-c:v", encoder] + rate
 
-    cmd += [
-        "-bf", "0",
-        "-g", str(fps * 2),
-        # SPS/PPS in front of every keyframe whatever the encoder's own habits
-        # are: MediaCodec on the phone needs them in band to start, and to
-        # recover if it ever loses sync.
-        "-bsf:v", "dump_extra",
-        "-f", "h264", "-",
-    ]
-    return cmd
+# --------------------------------------------------------------------------
+# Frames out of ffmpeg, frames onto the network
+# --------------------------------------------------------------------------
+
+START_CODE = b"\x00\x00\x00\x01"
+
+
+class FlvDemux:
+    """
+    Turns the FLV byte stream on ffmpeg's stdout into complete H.264 access
+    units in Annex-B form, each one available the instant its last byte is read.
+
+    Keyframes get SPS/PPS put in front of them (taken from the stream's AVC
+    configuration record) so the phone can start, or restart, on any keyframe.
+    """
+
+    def __init__(self):
+        self.buf = bytearray()
+        self.header_done = False
+        self.config = b""          # SPS + PPS, Annex-B
+        self.nal_len = 4
+
+    def feed(self, data):
+        """Returns [(access_unit_bytes, is_keyframe), ...] completed by `data`."""
+        out = []
+        buf = self.buf
+        buf += data
+        pos = 0
+        if not self.header_done:
+            if len(buf) < 13:
+                return out
+            # 9-byte file header (its real size is stored in it) + PreviousTagSize0
+            pos = int.from_bytes(buf[5:9], "big") + 4
+            if len(buf) < pos:
+                return out
+            self.header_done = True
+        n = len(buf)
+        while n - pos >= 11:
+            size = int.from_bytes(buf[pos + 1:pos + 4], "big")
+            end = pos + 11 + size + 4
+            if n < end:
+                break
+            if buf[pos] == 9 and size >= 5:
+                au = self._video(buf, pos + 11, size)
+                if au is not None:
+                    out.append(au)
+            pos = end
+        if pos:
+            del buf[:pos]
+        return out
+
+    def _video(self, buf, off, size):
+        first = buf[off]
+        if first & 0x80 or (first & 0x0F) != 7:        # enhanced-FLV or not AVC
+            return None
+        key = (first >> 4) == 1
+        kind = buf[off + 1]
+        body = buf[off + 5:off + size]
+        if kind == 0:
+            self._config(bytes(body))
+            return None
+        if kind != 1 or not body:
+            return None
+
+        length = self.nal_len
+        if length == 4:
+            # Same width as a start code: overwrite the length fields in place.
+            i, n = 0, len(body)
+            first_type = body[4] & 0x1F if n > 4 else 0
+            while i + 4 <= n:
+                step = int.from_bytes(body[i:i + 4], "big")
+                body[i:i + 4] = START_CODE
+                i += 4 + step
+            au = body
+        else:
+            au = bytearray()
+            i, n = 0, len(body)
+            first_type = body[length] & 0x1F if n > length else 0
+            while i + length <= n:
+                step = int.from_bytes(body[i:i + length], "big")
+                au += START_CODE
+                au += body[i + length:i + length + step]
+                i += length + step
+        if key and self.config and first_type != 7:
+            return self.config + bytes(au), True
+        return bytes(au), key
+
+    def _config(self, rec):
+        """AVCDecoderConfigurationRecord -> Annex-B SPS + PPS."""
+        try:
+            self.nal_len = (rec[4] & 3) + 1
+            out = bytearray()
+            pos = 6
+            for _ in range(rec[5] & 0x1F):
+                ln = int.from_bytes(rec[pos:pos + 2], "big")
+                out += START_CODE + rec[pos + 2:pos + 2 + ln]
+                pos += 2 + ln
+            count = rec[pos]
+            pos += 1
+            for _ in range(count):
+                ln = int.from_bytes(rec[pos:pos + 2], "big")
+                out += START_CODE + rec[pos + 2:pos + 2 + ln]
+                pos += 2 + ln
+            self.config = bytes(out)
+        except IndexError:
+            pass
+
+
+class UdpVideo:
+    """
+    Video frames as UDP datagrams, sent to the port the phone named in its hello.
+
+    Why not the TCP socket: TCP delivers in order or not at all, so one lost
+    Wi-Fi frame stalls every picture behind it until the retransmission lands,
+    and a backlog once formed is never dropped - it is played out late. Here a
+    late picture is simply the newest one, and the only things ever sent twice
+    are the exact datagrams the phone reports missing.
+
+    The socket is bound to the local address the phone connected to. With Wi-Fi
+    and a USB-tethering adapter both up, that is what keeps the video on the
+    same link as the control connection instead of wherever the default route
+    points.
+    """
+
+    HEADER = struct.Struct(">BBHIIHH")
+    MAGIC = 0x56
+    PAYLOAD = 1200            # + 16 header + 28 IP/UDP: well inside a 1500 MTU
+    RING = 4096               # datagrams kept for retransmission (~1.5 s at 25 Mbps)
+    BURST = 64                # datagrams between breaths when a frame is large
+
+    def __init__(self, local_ip, peer_ip, peer_port):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4 << 20)
+        except OSError:
+            pass
+        try:
+            self.sock.bind((local_ip, 0))
+        except OSError:
+            pass
+        self.sock.connect((peer_ip, peer_port))
+        self.local = self.sock.getsockname()
+        self.sid = random.randint(1, 0xFFFF)
+        self.seq = 0
+        self.frame = 0
+        self.ring = {}
+        self.order = collections.deque()
+        self.lock = threading.Lock()
+        self.sent = 0
+        self.resent = 0
+        self.errors = 0
+
+    def send_frame(self, au, key):
+        size = self.PAYLOAD
+        count = (len(au) + size - 1) // size
+        if count <= 0 or count > 0xFFFF:
+            return
+        view = memoryview(au)
+        pack = self.HEADER.pack
+        flags = 1 if key else 0
+        seq = self.seq
+        packets = [pack(self.MAGIC, flags, self.sid, (seq + i) & 0xFFFFFFFF,
+                        self.frame, i, count) + view[i * size:(i + 1) * size]
+                   for i in range(count)]
+        with self.lock:
+            ring, order = self.ring, self.order
+            for i, p in enumerate(packets):
+                s = (seq + i) & 0xFFFFFFFF
+                ring[s] = p
+                order.append(s)
+            while len(order) > self.RING:
+                ring.pop(order.popleft(), None)
+        self.seq = (seq + count) & 0xFFFFFFFF
+        self.frame = (self.frame + 1) & 0xFFFFFFFF
+
+        send = self.sock.send
+        for i, p in enumerate(packets):
+            try:
+                send(p)
+            except OSError:
+                self.errors += 1
+            # A keyframe is hundreds of datagrams. Handing them to the driver
+            # in one go is how the first ones push the last ones out of a queue.
+            if i % self.BURST == self.BURST - 1 and i + 1 < count:
+                time.sleep(0.0005)
+        self.sent += count
+
+    def resend(self, seqs):
+        with self.lock:
+            packets = [self.ring.get(int(s) & 0xFFFFFFFF) for s in seqs[:512]]
+        for p in packets:
+            if p is None:
+                continue
+            try:
+                self.sock.send(p)
+                self.resent += 1
+            except OSError:
+                self.errors += 1
+
+    def close(self):
+        try:
+            self.sock.close()
+        except OSError:
+            pass
 
 
 # --------------------------------------------------------------------------
@@ -740,6 +993,9 @@ class Session:
         self.running = True
         self.pad = None
         self.audio = None
+        self.udp = None
+        self.allow_input = False
+        self.last_rx = time.monotonic()
         self.region = cfg["region"]
         self.send_lock = threading.Lock()
 
@@ -772,12 +1028,20 @@ class Session:
             # comes out soft and blocky on movement.
             mbps = max(2, min(120, int(req.get("mbps", 25))))
             allow_input = bool(req.get("input", True)) and not self.cfg["no_input"]
+            self.allow_input = allow_input
             want_audio = bool(req.get("audio", True))
+            try:
+                udp_port = int(req.get("udp", 0) or 0)
+            except (TypeError, ValueError):
+                udp_port = 0
+            if self.cfg.get("no_udp") or not 0 < udp_port < 65536:
+                udp_port = 0
 
             w -= w % 2
             h -= h % 2
-            self.log("client wants %dx%d @%dfps %dMbps input=%s audio=%s"
-                     % (w, h, fps, mbps, allow_input, want_audio))
+            self.log("client wants %dx%d @%dfps %dMbps input=%s audio=%s video=%s"
+                     % (w, h, fps, mbps, allow_input, want_audio,
+                        "udp:%d" % udp_port if udp_port else "tcp"))
 
             ffmpeg = self.cfg["ffmpeg"]
             if not ffmpeg:
@@ -787,15 +1051,31 @@ class Session:
             probe = self.cfg["audio_probe"]
             audio_on = want_audio and probe.backend != "none"
 
+            if udp_port:
+                try:
+                    self.udp = UdpVideo(self.conn.getsockname()[0], self.addr[0], udp_port)
+                    self.log("video: UDP %s:%d -> %s:%d"
+                             % (self.udp.local[0], self.udp.local[1], self.addr[0], udp_port))
+                except OSError as e:
+                    self.log("video: UDP socket failed (%s), using TCP" % e)
+                    self.udp = None
+
             reply = {
                 "ok": True, "w": w, "h": h, "fps": fps, "framed": True,
+                # every video packet is one complete access unit
+                "au": True,
+                "udp": self.udp is not None,
+                "udp_sid": self.udp.sid if self.udp else 0,
                 "audio_on": audio_on,
                 "audio_rate": probe.rate,
                 "audio_ch": probe.channels,
                 "audio_backend": probe.backend,
                 "audio_note": probe.note,
             }
-            self.conn.sendall((json.dumps(reply) + "\n").encode("utf-8"))
+            # Compact separators on purpose: older phone builds look for the
+            # literal text "audio_on":true, which the default ", " / ": " never
+            # produced - so the sound this server captured was never played.
+            self.conn.sendall((json.dumps(reply, separators=(",", ":")) + "\n").encode("utf-8"))
 
             cmd = build_ffmpeg_cmd(ffmpeg, self.region, w, h, fps, mbps, self.cfg["cursor"],
                                    self.cfg.get("capture", "gdigrab"),
@@ -823,7 +1103,11 @@ class Session:
             if allow_input:
                 self.pad = PadState(self.cfg["pad_map"], True)
                 self.pad.start()
-                threading.Thread(target=self.read_input, daemon=True).start()
+            # Always read the control channel, input allowed or not: it also
+            # carries the retransmission requests and the phone's heartbeat.
+            threading.Thread(target=self.read_input, daemon=True).start()
+            if self.udp:
+                threading.Thread(target=self.watchdog, daemon=True).start()
 
             self.pump_video()
         except (ConnectionResetError, BrokenPipeError, OSError) as e:
@@ -848,11 +1132,51 @@ class Session:
 
     def pump_video(self):
         out = self.proc.stdout
+        demux = FlvDemux()
+        udp = self.udp
         while self.running:
-            data = out.read(32768)
+            data = out.read(1 << 18)
             if not data:
                 break
-            self.send_packet(PKT_VIDEO, data)
+            for au, key in demux.feed(data):
+                if udp:
+                    udp.send_frame(au, key)
+                else:
+                    self.send_packet(PKT_VIDEO, au)
+
+    def watchdog(self):
+        """
+        UDP has no connection to break, so a phone that walked out of range
+        would be streamed at forever while holding the only client slot. The
+        phone pings twice a second; five seconds of silence ends the session.
+        """
+        last_report = time.monotonic()
+        shown = (0, 0)
+        while self.running:
+            time.sleep(0.5)
+            now = time.monotonic()
+            if now - self.last_rx > 5.0:
+                self.log("no heartbeat from the phone for 5 s - ending the session")
+                self.stop_stream()
+                return
+            udp = self.udp
+            if udp and now - last_report >= 10.0:
+                last_report = now
+                if (udp.sent, udp.resent) != shown:
+                    self.log("udp: %d datagrams sent, %d re-sent on request%s"
+                             % (udp.sent, udp.resent,
+                                ", %d send errors" % udp.errors if udp.errors else ""))
+                    shown = (udp.sent, udp.resent)
+
+    def stop_stream(self):
+        """Ends the session from any thread: killing ffmpeg unblocks pump_video."""
+        self.running = False
+        proc = self.proc
+        if proc:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
     def pump_audio(self):
         while self.running and self.audio is not None:
@@ -881,11 +1205,16 @@ class Session:
             body = self.recv_exact(sock, length)
             if not body:
                 break
+            self.last_rx = time.monotonic()
             try:
                 msg = json.loads(body.decode("utf-8"))
             except Exception:
                 continue
-            self.handle_input(msg)
+            if isinstance(msg, dict):
+                self.handle_input(msg)
+        # The phone hung up. With video on UDP nothing else would ever notice.
+        if self.running:
+            self.stop_stream()
 
     @staticmethod
     def recv_exact(sock, n):
@@ -903,6 +1232,13 @@ class Session:
     def handle_input(self, msg):
         t = msg.get("t")
         try:
+            if t == "nack":
+                seqs = msg.get("s")
+                if self.udp and isinstance(seqs, list):
+                    self.udp.resend(seqs)
+                return
+            if t == "ping" or not self.allow_input:
+                return
             if t == "m":
                 mouse_move_rel(msg.get("dx", 0), msg.get("dy", 0))
             elif t == "ma":
@@ -922,8 +1258,6 @@ class Session:
             elif t == "pad":
                 if self.pad:
                     self.pad.update(msg)
-            elif t == "ping":
-                pass
         except Exception as e:
             self.log("input failed:", e)
 
@@ -938,6 +1272,10 @@ class Session:
                 self.proc.kill()
             except Exception:
                 pass
+        if self.udp:
+            self.log("udp: %d datagrams sent, %d re-sent on request"
+                     % (self.udp.sent, self.udp.resent))
+            self.udp.close()
         try:
             self.conn.close()
         except Exception:
@@ -967,6 +1305,114 @@ def discovery_thread(port, name):
             break
 
 
+NIC_QUERY = (
+    "Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '127.*' "
+    "-and $_.IPAddress -notlike '169.254.*' } | ForEach-Object { "
+    "$a = Get-NetAdapter -InterfaceIndex $_.InterfaceIndex -ErrorAction SilentlyContinue; "
+    "$i = Get-NetIPInterface -InterfaceIndex $_.InterfaceIndex -AddressFamily IPv4 "
+    "-ErrorAction SilentlyContinue; "
+    "[pscustomobject]@{ip=$_.IPAddress; idx=$_.InterfaceIndex; alias=$_.InterfaceAlias; "
+    "desc=[string]$a.InterfaceDescription; metric=[int]$i.InterfaceMetric; "
+    "status=[string]$a.Status} } | ConvertTo-Json -Compress"
+)
+
+# Names Windows gives a phone that is sharing its connection over the cable.
+# Deliberately not just "usb": a USB Ethernet dongle is an ordinary LAN card.
+USB_HINTS = ("remote ndis", "rndis", "usbncm", "ncm host", "internet sharing",
+             "tether", "android", "mobile device ethernet")
+VIRTUAL_HINTS = ("hyper-v", "vethernet", "vmware", "virtualbox", "wsl", "loopback",
+                 "tap-", "wintun", "wireguard", "vpn", "bluetooth")
+
+
+def nic_kind(desc, alias):
+    """usb / hotspot / wifi / virtual / lan, from the adapter's own description."""
+    text = ("%s %s" % (desc, alias)).lower()
+    if any(h in text for h in VIRTUAL_HINTS):
+        return "virtual"
+    if "wi-fi direct" in text:
+        return "hotspot"                 # Windows Mobile Hotspot: this PC is the AP
+    if any(h in text for h in ("wi-fi", "wifi", "wireless", "802.11", "wlan")):
+        return "wifi"
+    if any(h in text for h in USB_HINTS):
+        return "usb"
+    return "lan"
+
+
+def list_nics():
+    """
+    [{ip, idx, alias, desc, metric, kind}, ...] for every live IPv4 address.
+
+    The phone can reach this PC over more than one link at once (Wi-Fi and a
+    USB-tethering adapter), and which address gets typed into the app decides
+    which link carries the video. Empty when the query cannot be run.
+    """
+    if not IS_WINDOWS:
+        return []
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", NIC_QUERY],
+                           capture_output=True, text=True, timeout=20,
+                           creationflags=0x08000000)
+        data = json.loads(r.stdout or "[]")
+    except Exception:
+        return []
+    if isinstance(data, dict):
+        data = [data]
+    out = []
+    for d in data:
+        if not isinstance(d, dict) or not d.get("ip"):
+            continue
+        if d.get("status") and d["status"] != "Up":
+            continue
+        d["kind"] = nic_kind(d.get("desc") or "", d.get("alias") or "")
+        out.append(d)
+    order = {"usb": 0, "hotspot": 1, "wifi": 2, "lan": 3, "virtual": 4}
+    out.sort(key=lambda d: order.get(d["kind"], 9))
+    return out
+
+
+NIC_LABEL = {
+    "usb": "USB CABLE (phone's USB tethering) - the fastest link, no radio in it",
+    "hotspot": "this PC's Mobile Hotspot - the phone joins it directly",
+    "wifi": "Wi-Fi through the router - use the 5 GHz band",
+    "lan": "wired LAN",
+    "virtual": "virtual adapter - usually not a way to the phone",
+}
+
+
+def print_network(nics, fallback_ips):
+    if not nics:
+        for ip in fallback_ips:
+            print("   -> enter this IP in the phone app:  %s" % ip)
+        return
+    print(" network   : enter ONE of these in the phone app (or let it search):")
+    for n in nics:
+        print("   -> %-15s  %s" % (n["ip"], NIC_LABEL.get(n["kind"], n["kind"])))
+        print("      %s  [%s]  metric %s" % (n.get("alias", "?"), n.get("desc", "?"),
+                                              n.get("metric", "?")))
+    usb = [n for n in nics if n["kind"] == "usb"]
+    wifi = [n for n in nics if n["kind"] == "wifi"]
+    for u in usb:
+        if any(int(u.get("metric") or 0) <= int(w.get("metric") or 0) for w in wifi):
+            print(" !! USB adapter '%s' has metric %s, not above the Wi-Fi adapter's."
+                  % (u.get("alias"), u.get("metric")))
+            print("    Windows may now send this PC's own Internet traffic through the phone")
+            print("    (mobile data used up, Wi-Fi sessions dropped).")
+            print("    Run  usb-cable-setup.bat  once: it raises that metric to 100.")
+
+
+def raise_timer_resolution():
+    """
+    1 ms timer ticks for this process. The default tick is 15.6 ms, which turns
+    the sub-millisecond breath between datagram bursts, and the 4 ms audio poll,
+    into waits several times longer than asked for.
+    """
+    if IS_WINDOWS:
+        try:
+            ctypes.WinDLL("winmm").timeBeginPeriod(1)
+        except Exception:
+            pass
+
+
 def local_ips():
     ips = set()
     try:
@@ -994,6 +1440,8 @@ def main():
                     help="video encoder: x264 (default, safest) | auto | nvenc | qsv | amf")
     ap.add_argument("--capture", default="auto",
                     help="screen capture: auto (default) | ddagrab | gdigrab")
+    ap.add_argument("--no-udp", action="store_true",
+                    help="send video on the TCP socket even when the phone offers UDP")
     ap.add_argument("--no-input", action="store_true", help="stream only, ignore remote input")
     ap.add_argument("--no-cursor", action="store_true", help="do not draw the mouse cursor")
     ap.add_argument("--audio", default="auto",
@@ -1004,6 +1452,7 @@ def main():
     args = ap.parse_args()
 
     set_dpi_aware()
+    raise_timer_resolution()
 
     ffmpeg = find_ffmpeg(args.ffmpeg or None)
     probe = AudioProbe(ffmpeg, args.audio).probe()
@@ -1046,6 +1495,7 @@ def main():
         "encoder": encoder,
         "region": region,
         "no_input": args.no_input or not IS_WINDOWS,
+        "no_udp": args.no_udp,
         "cursor": not args.no_cursor,
         "audio_probe": probe,
         "pad_map": load_pad_map(pad_map_path),
@@ -1068,9 +1518,10 @@ def main():
     else:
         print(" audio     : %s, %d Hz x%d ch" % (probe.backend, probe.rate, probe.channels))
         print("             %s" % probe.note)
+    print(" video     : %s" % ("TCP only (--no-udp)" if args.no_udp
+                               else "UDP + re-send on request (TCP if the phone cannot)"))
     print(" port      : %d" % args.port)
-    for ip in local_ips():
-        print("   -> enter this IP in the phone app:  %s" % ip)
+    print_network(list_nics(), local_ips())
     print("=" * 68)
 
     threading.Thread(target=discovery_thread, args=(args.port, socket.gethostname()),
@@ -1089,6 +1540,13 @@ def main():
             # Keepalive so a phone that vanished (screen off, app killed) is
             # noticed instead of holding the single client slot forever.
             conn.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+            if IS_WINDOWS:
+                try:
+                    # first probe after 5 s idle, then every second: the Windows
+                    # default is two hours.
+                    conn.ioctl(socket.SIO_KEEPALIVE_VALS, (1, 5000, 1000))
+                except (OSError, AttributeError):
+                    pass
             print("[%s] connected" % addr[0])
             Session(conn, addr, cfg).run()      # one client at a time
             print("waiting for the phone...")

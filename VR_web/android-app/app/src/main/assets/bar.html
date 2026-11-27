@@ -222,6 +222,42 @@
   ico(misc, '⟳', 'Xoay camera 90', function () { call('rotateCamera'); });
   ico(misc, '‹', 'Ảnh trước', function () { call('slidePrev'); });
   ico(misc, '›', 'Ảnh sau', function () { call('slideNext'); });
+
+  /* ---- video trong album: lùi 10s / dừng - phát / tiến 10s ----------------
+     Một clip trong thư viện trước đây không có chỗ nào để tua: nó chạy từ đầu
+     đến cuối, hết. Ba nút này mang data-dwell="always" nên nhìn là bấm
+     được, kể cả khi "Cách bấm" đang đặt là chạm màn hình - giữa một đoạn
+     video thì thứ duy nhất đang nhìn là bức hình, mò tay ra mặt kính để chạm
+     chính là cái bất tiện cần tránh. */
+  var SEEK_MS = 10000;
+  var backBtn = ico(misc, '⏪', 'Lùi 10 giây', function () { call('seek', -SEEK_MS); paintPlay(); });
+  var playBtn = ico(misc, '⏯', '', function () { call('togglePlay'); paintPlay(); });
+  var fwdBtn = ico(misc, '⏩', 'Tiến 10 giây', function () { call('seek', SEEK_MS); paintPlay(); });
+  [backBtn, playBtn, fwdBtn].forEach(function (b) { b.setAttribute('data-dwell', 'always'); });
+
+  function mediaState() {
+    try { return JSON.parse(call('mediaState') || '{}'); } catch (e) { return {}; }
+  }
+  function mmss(ms) {
+    var t = Math.max(0, Math.round((parseInt(ms, 10) || 0) / 1000));
+    var m = Math.floor(t / 60), sec = t % 60;
+    return m + ':' + (sec < 10 ? '0' : '') + sec;
+  }
+  /* Không có video nào đang mở thì nói thẳng ra, thay vì để một nút "phát"
+     bấm mãi không thấy gì xảy ra. */
+  function paintPlay() {
+    var m = mediaState();
+    var isVideo = m.active === true && m.video === true;
+    if (!isVideo) {
+      VRX.setLabel(playBtn, 'Chưa mở video nào');
+      playBtn.className = 'stack';
+      return;
+    }
+    VRX.setLabel(playBtn, (m.playing ? 'Tạm dừng' : 'Phát tiếp')
+      + ' (' + mmss(m.pos) + '/' + mmss(m.dur) + ')');
+    playBtn.className = m.playing ? 'stack on' : 'stack';
+  }
+  paintPlay();
   /* Camera zoom: the passthrough lens crops in, so the room can be inspected
      without walking to it. */
   var zoomInBtn = ico(misc, '🔍', '', function () { call('cameraZoomBy', 1.3); paintZoom(); });
@@ -297,6 +333,7 @@
     paintZoom();
     paintPage();
     paintPopups();
+    paintPlay();
     var s = call('status');
     var pc = call('pcStatus');
     var zoom = call('getSetting', 'panelSpan');
@@ -313,6 +350,12 @@
       + (au ? ' | ' + au : '')
       + (hand ? ' | tay: ' + hand : '')
       + (ss.on ? ' | ảnh ' + ss.index + '/' + ss.count : '')
+      + (function () {
+          var m = mediaState();
+          return (m.active && m.video)
+            ? ' | video ' + mmss(m.pos) + '/' + mmss(m.dur) + (m.playing ? '' : ' (dừng)')
+            : '';
+        })()
       + (s ? ' | ' + s : '')
       + (function () { var t = call('scrollTarget'); return t ? ' | cuộn: ' + t : ''; })()
       + (function () { var t = call('panelDraw'); return t ? ' | vẽ: ' + t : ''; })();
