@@ -30,6 +30,11 @@ public class VrRenderer implements GLSurfaceView.Renderer {
     private int progTex2D, progTexOes, progGrid, progDistort, progReticle, progFsOes;
     private int aPos2D, aUv2D, uMvp2D, uTexM2D, uTex2D, uAlpha2D;
     private int aPosOes, aUvOes, uMvpOes, uTexMOes, uTexOes, uAlphaOes;
+    /** Screen panels: [0] = 2D texture, [1] = external (video / stream / web). */
+    private final int[] progPanel = new int[2];
+    private final int[] aPosP = new int[2], aUvP = new int[2], uMvpP = new int[2];
+    private final int[] uTexMP = new int[2], uTexP = new int[2], uAlphaP = new int[2];
+    private final int[] uEdgeModeP = new int[2], uEdgeWP = new int[2];
     private int aPosGrid, aUvGrid, uMvpGrid, uTexMGrid;
     private int uSkyTopGrid, uSkyBottomGrid, uGridLineGrid, uHorizonGrid, uGridAmountGrid;
     private int uStyleGrid;
@@ -108,6 +113,20 @@ public class VrRenderer implements GLSurfaceView.Renderer {
         uTexMOes = GLES20.glGetUniformLocation(progTexOes, "uTexM");
         uTexOes = GLES20.glGetUniformLocation(progTexOes, "uTex");
         uAlphaOes = GLES20.glGetUniformLocation(progTexOes, "uAlpha");
+
+        for (int k = 0; k < 2; k++) {
+            int prog = GLUtil.program(Shaders.VS_PANEL,
+                    k == 0 ? Shaders.FS_PANEL_2D : Shaders.FS_PANEL_OES);
+            progPanel[k] = prog;
+            aPosP[k] = GLES20.glGetAttribLocation(prog, "aPos");
+            aUvP[k] = GLES20.glGetAttribLocation(prog, "aUV");
+            uMvpP[k] = GLES20.glGetUniformLocation(prog, "uMVP");
+            uTexMP[k] = GLES20.glGetUniformLocation(prog, "uTexM");
+            uTexP[k] = GLES20.glGetUniformLocation(prog, "uTex");
+            uAlphaP[k] = GLES20.glGetUniformLocation(prog, "uAlpha");
+            uEdgeModeP[k] = GLES20.glGetUniformLocation(prog, "uEdgeMode");
+            uEdgeWP[k] = GLES20.glGetUniformLocation(prog, "uEdgeW");
+        }
 
         progGrid = GLUtil.program(Shaders.VS_TEXTURED, Shaders.FS_GRID);
         aPosGrid = GLES20.glGetAttribLocation(progGrid, "aPos");
@@ -416,21 +435,30 @@ public class VrRenderer implements GLSurfaceView.Renderer {
     }
 
     private void drawPanel(Panel p, int tex, boolean external, float[] texM, float headYaw) {
-        int prog = external ? progTexOes : progTex2D;
+        int k = external ? 1 : 0;
+        int prog = progPanel[k];
         GLES20.glUseProgram(prog);
-        int uM = external ? uMvpOes : uMvp2D;
-        int uTM = external ? uTexMOes : uTexM2D;
-        int uT = external ? uTexOes : uTex2D;
-        int uA = external ? uAlphaOes : uAlpha2D;
-        int aP = external ? aPosOes : aPos2D;
-        int aU = external ? aUvOes : aUv2D;
+
+        // The edge style is for screens. The app's own boards keep the hard
+        // rectangle: a button that fades out at the rim is a button you
+        // cannot read.
+        int style = (p.uiPanel || p.onTop || !p.softEdge) ? Prefs.EDGE_SHARP : prefs.edgeStyle();
+        float band = Math.max(1, Math.min(30, prefs.edgeSoft())) / 100f;
+        // Given as a share of the screen's HEIGHT; divided by the aspect for
+        // the horizontal axis so the band is equally wide on all four sides.
+        float bandY = band;
+        float bandX = band / Math.max(0.1f, p.aspect);
+        boolean halo = style == Prefs.EDGE_HALO;
+        p.setMargin(halo ? bandX : 0f, halo ? bandY : 0f);
+        GLES20.glUniform1f(uEdgeModeP[k], style);
+        GLES20.glUniform2f(uEdgeWP[k], bandX, bandY);
 
         float[] tm = external ? oesTexMatrix(texM) : texM;
         if (p.flipContent) tm = contentTexMatrix(tm);
-        GLES20.glUniformMatrix4fv(uTM, 1, false, tm, 0);
-        GLES20.glUniform1f(uA, p.alpha);
-        bindTexture(external, tex, uT);
-        p.draw(prog, aP, aU, uM, viewProj, headYaw);
+        GLES20.glUniformMatrix4fv(uTexMP[k], 1, false, tm, 0);
+        GLES20.glUniform1f(uAlphaP[k], p.alpha);
+        bindTexture(external, tex, uTexP[k]);
+        p.draw(prog, aPosP[k], aUvP[k], uMvpP[k], viewProj, headYaw);
     }
 
     /**

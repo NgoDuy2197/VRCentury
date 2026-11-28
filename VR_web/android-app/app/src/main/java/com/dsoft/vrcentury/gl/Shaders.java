@@ -39,6 +39,105 @@ public final class Shaders {
             "}\n";
 
     /**
+     * A screen panel, with a choice of what its border looks like.
+     *
+     * vEdge is the position on the panel itself, 0..1 across the picture, and
+     * unlike vUV it is NOT run through the texture matrix - the border belongs
+     * to the screen, not to whatever crop or flip the picture inside it has.
+     * The mesh may reach past 0..1 (the halo style adds a ring outside the
+     * picture); the texture coordinate is clamped so that ring repeats the
+     * picture's outermost pixels instead of sampling outside it.
+     *
+     * uEdgeW is the width of the soft band in vEdge units, per axis, so the
+     * band is the same physical width along all four sides. uEdgeMode
+     * (Prefs.EDGE_*):
+     *
+     *   0 sharp      the hard rectangle of a real monitor
+     *   1 fade       the picture dissolves into the room over the band
+     *   2 round      rounded corners (radius = the band) with a slightly soft rim
+     *   3 vignette   stays solid, darkens towards the rim
+     *   4 halo       picture untouched; its edge colours glow outwards and fade
+     */
+    public static final String VS_PANEL =
+            "uniform mat4 uMVP;\n" +
+            "uniform mat4 uTexM;\n" +
+            "attribute vec4 aPos;\n" +
+            "attribute vec2 aUV;\n" +
+            "varying vec2 vUV;\n" +
+            "varying vec2 vEdge;\n" +
+            "void main(){\n" +
+            "  gl_Position = uMVP * aPos;\n" +
+            "  vEdge = aUV;\n" +
+            "  vUV = (uTexM * vec4(clamp(aUV, 0.0, 1.0), 0.0, 1.0)).xy;\n" +
+            "}\n";
+
+    public static final String FS_PANEL_2D =
+            "precision mediump float;\n" +
+            "uniform sampler2D uTex;\n" +
+            "uniform float uAlpha;\n" +
+            "uniform float uEdgeMode;\n" +
+            "uniform vec2 uEdgeW;\n" +
+            "varying vec2 vUV;\n" +
+            "varying vec2 vEdge;\n" +
+            "void main(){\n" +
+            "  if (vUV.x < 0.0 || vUV.x > 1.0 || vUV.y < 0.0 || vUV.y > 1.0) discard;\n" +
+            "  vec4 c = texture2D(uTex, vUV);\n" +
+            "  float a = 1.0;\n" +
+            "  if (uEdgeMode > 0.5) {\n" +
+            "    vec2 d = min(vEdge, 1.0 - vEdge) / uEdgeW;\n" +
+            "    if (uEdgeMode < 1.5) {\n" +
+            "      a = smoothstep(0.0, 1.0, d.x) * smoothstep(0.0, 1.0, d.y);\n" +
+            "    } else if (uEdgeMode < 2.5) {\n" +
+            "      vec2 q = max(vec2(1.0) - d, 0.0);\n" +
+            "      float dist = (q.x > 0.0 && q.y > 0.0) ? 1.0 - length(q) : min(d.x, d.y);\n" +
+            "      a = smoothstep(0.0, 0.25, dist);\n" +
+            "    } else if (uEdgeMode < 3.5) {\n" +
+            "      float v = smoothstep(0.0, 1.0, d.x) * smoothstep(0.0, 1.0, d.y);\n" +
+            "      c.rgb *= mix(0.10, 1.0, v);\n" +
+            "    } else {\n" +
+            "      float f = clamp(1.0 - length(max(-d, 0.0)), 0.0, 1.0);\n" +
+            "      a = f * f;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  a *= c.a * uAlpha;\n" +
+            "  if (a < 0.004) discard;\n" +
+            "  gl_FragColor = vec4(c.rgb, a);\n" +
+            "}\n";
+
+    public static final String FS_PANEL_OES =
+            "#extension GL_OES_EGL_image_external : require\n" +
+            "precision mediump float;\n" +
+            "uniform samplerExternalOES uTex;\n" +
+            "uniform float uAlpha;\n" +
+            "uniform float uEdgeMode;\n" +
+            "uniform vec2 uEdgeW;\n" +
+            "varying vec2 vUV;\n" +
+            "varying vec2 vEdge;\n" +
+            "void main(){\n" +
+            "  vec4 c = texture2D(uTex, vUV);\n" +
+            "  float a = 1.0;\n" +
+            "  if (uEdgeMode > 0.5) {\n" +
+            "    vec2 d = min(vEdge, 1.0 - vEdge) / uEdgeW;\n" +
+            "    if (uEdgeMode < 1.5) {\n" +
+            "      a = smoothstep(0.0, 1.0, d.x) * smoothstep(0.0, 1.0, d.y);\n" +
+            "    } else if (uEdgeMode < 2.5) {\n" +
+            "      vec2 q = max(vec2(1.0) - d, 0.0);\n" +
+            "      float dist = (q.x > 0.0 && q.y > 0.0) ? 1.0 - length(q) : min(d.x, d.y);\n" +
+            "      a = smoothstep(0.0, 0.25, dist);\n" +
+            "    } else if (uEdgeMode < 3.5) {\n" +
+            "      float v = smoothstep(0.0, 1.0, d.x) * smoothstep(0.0, 1.0, d.y);\n" +
+            "      c.rgb *= mix(0.10, 1.0, v);\n" +
+            "    } else {\n" +
+            "      float f = clamp(1.0 - length(max(-d, 0.0)), 0.0, 1.0);\n" +
+            "      a = f * f;\n" +
+            "    }\n" +
+            "  }\n" +
+            "  a *= c.a * uAlpha;\n" +
+            "  if (a < 0.004) discard;\n" +
+            "  gl_FragColor = vec4(c.rgb, a);\n" +
+            "}\n";
+
+    /**
      * The world around you: ten procedural environments, no textures at all.
      * Colours come from the active theme so the space always matches the
      * buttons; uStyle picks the pattern (see Prefs.spaceStyle):

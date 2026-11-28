@@ -502,6 +502,9 @@
     VRX.makeToggle(box, 'showGrid', 'Vẽ hoa văn nền');
   }
 
+  var EDGE_STYLES = ['Sắc nét (như màn hình thật)', 'Mờ dần vào không gian',
+                       'Bo góc, viền mềm', 'Tối dần về viền', 'Quầng sáng ngoài viền'];
+
   function buildScreen(box) {
     var spanStep;
     VRX.makeSelect(box, {
@@ -521,6 +524,16 @@
       min: 0, max: 1, step: 0.1, def: 1});
     VRX.makeSlider(box, {key: 'mediaZoom', label: 'Hệ số phóng to thêm',
       min: 0.5, max: 2.5, step: 0.1, def: 1});
+    // The border of the screens themselves (desktop, video, photo, web page);
+    // the button boards always keep their hard edge.
+    VRX.makeSelect(box, {
+      label: 'Viền màn hình',
+      items: EDGE_STYLES.map(function (n, i) { return {id: String(i), name: n}; }),
+      value: String(parseInt(call('getSetting', 'edgeStyle'), 10) || 0),
+      onPick: function (v) { call('setSetting', 'edgeStyle', v); }
+    });
+    VRX.makeSlider(box, {key: 'edgeSoft', label: 'Độ rộng viền mềm (% chiều cao)',
+      min: 1, max: 25, step: 1, def: 6});
   }
 
   function buildGaze(box) {

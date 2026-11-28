@@ -64,6 +64,20 @@ public class Panel {
      * pressed because the picture is also what the gaze ray hits first.
      */
     public boolean onTop = false;
+    /**
+     * Whether the "screen edge" style applies. On for screens - the desktop,
+     * a video, a photo, a web page. Off for a picture that is not a screen
+     * (the image overlaid on the camera), and never used for the app's own
+     * button boards, which must stay readable to the last pixel.
+     */
+    public boolean softEdge = true;
+
+    /**
+     * Extra ring of surface outside the picture, in the same 0..1 units as the
+     * texture coordinates (so 0.05 = 5% of the width / height). Only the halo
+     * edge style needs it: that one draws beyond the picture's own rectangle.
+     */
+    private float marginX = 0f, marginY = 0f;
 
     private int segX = 32, segY = 16;
     private FloatBuffer verts, uvs;
@@ -72,6 +86,7 @@ public class Panel {
     private boolean dirty = true;
 
     private float builtSpan, builtAspect, builtRadius, builtCurve;
+    private float builtMarginX, builtMarginY;
 
     private final float[] model = new float[16];
     private final float[] mvp = new float[16];
@@ -79,6 +94,12 @@ public class Panel {
     public Panel(int id) { this.id = id; }
 
     public void invalidate() { dirty = true; }
+
+    /** See {@link #marginX}. The mesh is rebuilt on the next draw if this changed. */
+    public void setMargin(float mx, float my) {
+        marginX = Math.max(0f, mx);
+        marginY = Math.max(0f, my);
+    }
 
     public float arcWidth()  { return (float) (radius * Math.toRadians(spanDeg)); }
     public float height()    { return arcWidth() / Math.max(0.1f, aspect); }
@@ -88,16 +109,36 @@ public class Panel {
         float h = height();
         float halfSpan = (float) Math.toRadians(spanDeg) * 0.5f;
 
-        int nx = segX + 1, ny = segY + 1;
+        // With a margin there is one more row / column on every side, and the
+        // ones at exactly 0 and 1 stay: the picture's own border has to be a
+        // line of vertices, or the clamped texture coordinate would smear the
+        // picture's last cells instead of only the ring outside it.
+        boolean ring = marginX > 0f || marginY > 0f;
+        int pad = ring ? 1 : 0;
+        int nx = segX + 1 + pad * 2, ny = segY + 1 + pad * 2;
+        float[] fxs = new float[nx], fys = new float[ny];
+        for (int i = 0; i <= segX; i++) fxs[pad + i] = i / (float) segX;   // 0 left -> 1 right
+        for (int j = 0; j <= segY; j++) fys[pad + j] = j / (float) segY;   // 0 top -> 1 bottom
+        if (ring) {
+            fxs[0] = -marginX; fxs[nx - 1] = 1f + marginX;
+            fys[0] = -marginY; fys[ny - 1] = 1f + marginY;
+        }
+
         float[] v = new float[nx * ny * 3];
         float[] t = new float[nx * ny * 2];
         int vi = 0, ti = 0;
         for (int j = 0; j < ny; j++) {
-            float fy = j / (float) segY;                    // 0 top -> 1 bottom
+            float fy = fys[j];
             float y = (0.5f - fy) * h;
             for (int i = 0; i < nx; i++) {
-                float fx = i / (float) segX;                // 0 left -> 1 right
+                float fx = fxs[i];
                 float ang = (fx - 0.5f) * 2f * halfSpan;
+                // The ring sits a hair further away than the picture. It is
+                // mostly transparent, and at the very same depth it would win
+                // the depth test against the edge of a neighbouring window
+                // drawn after it and cut a notch out of that window.
+                boolean outside = fx < 0f || fx > 1f || fy < 0f || fy > 1f;
+                float radius = outside ? this.radius * 1.004f : this.radius;
 
                 float cx = (float) (radius * Math.sin(ang));
                 float cz = (float) (-radius * Math.cos(ang));
@@ -112,10 +153,10 @@ public class Panel {
                 t[ti++] = fy;
             }
         }
-        short[] ix = new short[segX * segY * 6];
+        short[] ix = new short[(nx - 1) * (ny - 1) * 6];
         int k = 0;
-        for (int j = 0; j < segY; j++) {
-            for (int i = 0; i < segX; i++) {
+        for (int j = 0; j < ny - 1; j++) {
+            for (int i = 0; i < nx - 1; i++) {
                 short a = (short) (j * nx + i);
                 short b = (short) (j * nx + i + 1);
                 short c = (short) ((j + 1) * nx + i);
@@ -130,13 +171,15 @@ public class Panel {
         idxCount = ix.length;
 
         builtSpan = spanDeg; builtAspect = aspect; builtRadius = radius; builtCurve = curve;
+        builtMarginX = marginX; builtMarginY = marginY;
         dirty = false;
     }
 
     private void ensureMesh() {
         if (dirty || verts == null
                 || builtSpan != spanDeg || builtAspect != aspect
-                || builtRadius != radius || builtCurve != curve) {
+                || builtRadius != radius || builtCurve != curve
+                || builtMarginX != marginX || builtMarginY != marginY) {
             build();
         }
     }

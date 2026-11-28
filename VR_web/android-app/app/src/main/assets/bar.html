@@ -320,6 +320,20 @@
     onPick: function (v) { call('setSpaceStyle', parseInt(v, 10)); }
   });
 
+  /* The border of the screens, here on the board because this is the one page
+     still in reach while something is playing: the choice is best made
+     looking at the picture it changes. */
+  var EDGE_STYLES = ['Sắc nét (như màn hình thật)', 'Mờ dần vào không gian',
+                       'Bo góc, viền mềm', 'Tối dần về viền', 'Quầng sáng ngoài viền'];
+  VRX.makeSelect(looks, {
+    label: 'Viền màn hình',
+    items: EDGE_STYLES.map(function (n, i) { return {id: String(i), name: n}; }),
+    value: String(parseInt(call('getSetting', 'edgeStyle'), 10) || 0),
+    onPick: function (v) { call('setSetting', 'edgeStyle', v); }
+  });
+  VRX.makeSlider(looks, {key: 'edgeSoft', label: 'Độ rộng viền (%)',
+    min: 1, max: 25, step: 1, def: 6});
+
   VRX.makeSelect(looks, {
     label: 'Nền không gian',
     items: [{id: '0', name: 'Không gian theo theme'},

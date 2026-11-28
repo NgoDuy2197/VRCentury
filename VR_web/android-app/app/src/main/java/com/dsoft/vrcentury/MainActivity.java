@@ -277,6 +277,13 @@ public class MainActivity extends Activity {
         spanLabel.setPadding(0, dp(6), 0, 0);
         size.addView(spanLabel);
         updateSpanLabel(prefs.panelSpan());
+        size.addView(pickerRow("Viền màn hình", Prefs.EDGE_NAMES, prefs.edgeStyle(),
+                i -> prefs.setI("edgeStyle", i)));
+        size.addView(sliderRow("Độ rộng viền mềm (theo chiều cao màn hình)", "edgeSoft", 1, 25,
+                prefs.edgeSoft(), 0f, "%"));
+        size.addView(hint("Viền áp cho màn hình máy tính, video, ảnh và trang web trong kính; "
+                + "các bảng nút luôn giữ viền sắc. \"Mờ dần\" và \"Bo góc\" ăn vào mép hình, "
+                + "\"Quầng sáng\" thì giữ nguyên hình và toả màu mép ra ngoài."));
         root.addView(size);
 
         // ---- optics ----

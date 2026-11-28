@@ -1796,6 +1796,7 @@ public class VrShell {
             // keeps facing the viewer, at whatever distance the arrows set, and
             // the orbit only means something for a model.
             overlayPanel.headLocked = true;
+            overlayPanel.softEdge = false;       // a picture in the room, not a screen
             overlayPanel.interactive = false;    // never eats the gaze
             overlayPanel.radius = overlayDistance();
             overlayPanel.spanDeg = 46f;

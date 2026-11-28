@@ -163,6 +163,23 @@ public class Prefs {
     public boolean handClick()    { return b("handClick", false); }
     public float overlayAlpha()   { return f("overlayAlpha", 1.0f); }
 
+    // ---- screen edge ------------------------------------------------------
+    /** What the border of a virtual screen looks like; see Shaders.VS_PANEL. */
+    public static final int EDGE_SHARP = 0, EDGE_FADE = 1, EDGE_ROUND = 2,
+            EDGE_VIGNETTE = 3, EDGE_HALO = 4;
+    public static final String[] EDGE_NAMES = {
+            "Sắc nét (như màn hình thật)",
+            "Mờ dần vào không gian",
+            "Bo góc, viền mềm",
+            "Tối dần về viền",
+            "Quầng sáng ngoài viền"
+    };
+    public int edgeStyle() {
+        return Math.max(0, Math.min(EDGE_NAMES.length - 1, i("edgeStyle", EDGE_SHARP)));
+    }
+    /** Width of the soft band, as a percentage of the screen's height. */
+    public int edgeSoft()         { return i("edgeSoft", 6); }
+
     // ---- pc streaming ---------------------------------------------------
     public String pcHost()        { return s("pcHost", ""); }
     public int pcPort()           { return i("pcPort", 47810); }
@@ -323,7 +340,7 @@ public class Prefs {
     private static final String[] INT_KEYS = {
             "dwell", "bg", "camRot", "pcPort", "streamW", "streamH", "streamFps", "streamMbps",
             "slideSec", "dwellCool", "spaceStyle", "camFacing", "selectMode", "handRot",
-            "pageZoom",
+            "pageZoom", "edgeStyle", "edgeSoft",
             "hostPort", "hostMaxW", "hostMaxH", "hostFps", "hostMbps", "hostAudio"
     };
     private static final String[] BOOL_KEYS = {
@@ -381,6 +398,7 @@ public class Prefs {
     private int defI(String k) {
         switch (k) {
             case "pageZoom": return 100;
+            case "edgeSoft": return 6;
             case "dwell": return 2000;
             case "dwellCool": return 900;
             case "spaceStyle": return 0;

@@ -1048,6 +1048,35 @@ Kèm theo:
 Giới hạn 320° là giới hạn hình học: panel nằm trên hình trụ quanh người, quá mức đó thì
 hai mép bắt đầu gặp nhau sau gáy.
 
+### Viền màn hình
+
+Mặc định màn hình ảo có viền sắc như một cái màn hình thật. Đổi được ở ba nơi: màn hình chính
+(mục **6. Độ to màn hình ảo**), tab **Hiển thị → Kích thước màn hình ảo** trong kính, và tab
+**Màu sắc** trên bảng điều khiển (chỗ này với tới được trong lúc đang xem, nên chọn ở đây là
+nhìn thấy ngay hình mình đang đổi).
+
+| Kiểu | Trông thế nào | Có ăn vào hình không |
+|---|---|---|
+| Sắc nét | Hình chữ nhật cứng, như cũ | — |
+| Mờ dần vào không gian | Mép hình tan dần vào nền | Có: dải mép trở nên trong suốt dần |
+| Bo góc, viền mềm | Bốn góc bo tròn (bán kính = độ rộng viền), mép hơi mềm | Chỉ ở bốn góc |
+| Tối dần về viền | Vẫn đặc, tối dần ra mép (vignette) | Không mất, nhưng mép tối |
+| Quầng sáng ngoài viền | Hình nguyên vẹn; màu ở mép toả ra ngoài rồi tắt dần | Không |
+
+**Độ rộng viền mềm** tính theo % chiều cao màn hình (1–25, mặc định 6) và rộng bằng nhau ở cả
+bốn cạnh. Viền chỉ áp cho **màn hình**: desktop máy tính, video, ảnh, trang web. Các bảng nút
+(bảng điều khiển, hàng nút dưới chân, thẻ trạng thái) và hình đè lên camera luôn giữ viền sắc —
+nút mà mờ ở mép là nút không đọc được.
+
+Cách làm: panel có shader riêng (`VS_PANEL` / `FS_PANEL_*`) nhận thêm toạ độ **trên chính tấm
+panel** (0..1), tách khỏi toạ độ texture — viền thuộc về màn hình chứ không thuộc về phép
+lật/cắt của hình bên trong. Kiểu quầng sáng thêm một vòng lưới **bên ngoài** hình; toạ độ
+texture bị kẹp về 0..1 nên vòng đó lặp lại hàng điểm ảnh ngoài cùng, và nó nằm lùi ra sau 0,4%
+để phần gần như trong suốt của nó không thắng depth test với mép cửa sổ bên cạnh.
+
+`output\edge-styles.png` là ảnh chụp cùng một góc màn hình với đủ 5 kiểu (độ rộng 10%), chụp
+trên Redmi Note 8.
+
 ---
 
 ## 8. Kiến trúc
